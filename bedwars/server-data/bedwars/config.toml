@@ -1,0 +1,29 @@
+[[arenas]]
+name = "shorten"
+build_min = [-112, 90, -56]
+build_max = [112, 121, 56]
+spectator = [0, 115, 0]
+diamonds = [[-52, 105, -31], [-52, 105, 31], [52, 105, -31], [52, 105, 31]]
+emeralds = [[-7, 100, -7], [0, 106, 0], [7, 100, 7]]
+
+[arenas.modes]
+bedwars-solo = 1
+bedwars-doubles = 2
+bedwars-triples = 3
+bedwars-squads = 4
+
+[[arenas.teams]]
+color = "red"
+spawn = [-91, 100, 0]
+bed = [[-99, 100, 0], [-100, 100, 0]]
+shop = [-89, 100, -6]
+upgrades = [-87, 100, 6]
+forge = [-89, 100, -4]
+
+[[arenas.teams]]
+color = "blue"
+spawn = [91, 100, 0]
+bed = [[99, 100, 0], [100, 100, 0]]
+shop = [89, 100, -6]
+upgrades = [87, 100, 6]
+forge = [89, 100, -4]

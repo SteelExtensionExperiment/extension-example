@@ -1,0 +1,11 @@
+[package]
+name = "bedwars"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libsteel_bedwars_extension.so"
+linux-aarch64 = "libsteel_bedwars_extension.so"
+macos-x86_64 = "libsteel_bedwars_extension.dylib"
+macos-aarch64 = "libsteel_bedwars_extension.dylib"
+windows-x86_64 = "steel_bedwars_extension.dll"
+windows-aarch64 = "steel_bedwars_extension.dll"

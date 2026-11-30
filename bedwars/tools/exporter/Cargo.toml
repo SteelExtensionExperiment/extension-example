@@ -1,0 +1,17 @@
+[package]
+name = "shorten-template"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+steel-core = { path = "../../../../steel-core" }
+steel-registry = { path = "../../../../steel-registry" }
+steel-utils = { path = "../../../../steel-utils" }
+tokio = { version = "1", features = ["macros", "rt"] }
+toml = "1.1.8"

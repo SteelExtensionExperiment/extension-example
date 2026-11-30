@@ -1,0 +1,55 @@
+[[game_types]]
+name = "bedwars-solo"
+template = "shorten"
+
+[[game_types.arenas]]
+name = "shorten"
+spawns = [
+  { slot = 1, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 2, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+]
+
+[[game_types]]
+name = "bedwars-doubles"
+template = "shorten"
+
+[[game_types.arenas]]
+name = "shorten"
+spawns = [
+  { slot = 1, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 2, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 3, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 4, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+]
+
+[[game_types]]
+name = "bedwars-triples"
+template = "shorten"
+
+[[game_types.arenas]]
+name = "shorten"
+spawns = [
+  { slot = 1, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 2, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 3, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 4, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 5, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 6, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+]
+
+[[game_types]]
+name = "bedwars-squads"
+template = "shorten"
+
+[[game_types.arenas]]
+name = "shorten"
+spawns = [
+  { slot = 1, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 2, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 3, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 4, x = -90.5, y = 100.0, z = 0.5, yaw = -90.0, pitch = 0.0 },
+  { slot = 5, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 6, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 7, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+  { slot = 8, x = 91.5, y = 100.0, z = 0.5, yaw = 90.0, pitch = 0.0 },
+]
