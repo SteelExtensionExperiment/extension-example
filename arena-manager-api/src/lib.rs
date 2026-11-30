@@ -24,6 +24,10 @@ use steel_extension_api::{
 /// Service key of the match contract.
 pub const MATCHES: &str = "arena-manager:match/v1";
 
+/// Prefix of a transient admission rejection. An online participant is still joining or
+/// returning to the lobby from their previous match.
+pub const PLAYER_NOT_READY: &str = "player not ready: ";
+
 /// Identifier of one match, unique for the life of the process.
 pub type MatchId = u64;
 
@@ -177,3 +181,5 @@ pub type DynMatches = stabby::dynptr!(stabby::boxed::Box<dyn Matches + Send + Sy
 pub fn matches() -> Result<&'static DynMatches, String> {
     services::get(MATCHES)
 }
+
+pub mod managed;

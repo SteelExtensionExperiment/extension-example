@@ -5,6 +5,7 @@ mod allocator;
 mod commands;
 mod config;
 mod host;
+mod managed;
 mod matches;
 mod runtime;
 mod service;
@@ -45,6 +46,12 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
     let data_directory = PathBuf::from(context.data_directory().as_str());
     let store = store::ArenaStore::load(&data_directory.join(state::ARENAS_FILE))?;
     state::ArenaManager::install(config, store, data_directory)?;
+    services::register::<arena_manager_api::managed::DynManagedMatches>(
+        &context,
+        arena_manager_api::managed::MANAGED_MATCHES,
+        0,
+        stabby::boxed::Box::new(managed::ManagedService).into(),
+    )?;
     services::register::<arena_manager_api::DynMatches>(
         &context,
         arena_manager_api::MATCHES,

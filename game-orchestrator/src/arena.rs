@@ -27,15 +27,25 @@ pub(crate) fn pump(server: &Server<'_>) {
 /// Where a request ended up, decided after the state lock is released.
 enum Outcome {
     Started(u64),
-    /// No capacity: wait and retry.
-    Busy,
+    /// A temporary admission failure that preserves the queued roster.
+    Wait(&'static str),
     /// Players are told and go back to the front of the queue.
     Refused(String),
 }
 
 /// Asks arena-manager for a match. `players` are out of every queue and match when this runs.
 pub(crate) fn submit(server: &Server<'_>, game_type: &str, players: Vec<Uuid>) {
-    let prepared = host::with(|orchestrator| orchestrator.prepare_request(game_type, &players));
+    submit_attempt(server, game_type, players, true);
+}
+
+fn submit_attempt(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, first: bool) {
+    let prepared = host::with(|orchestrator| {
+        if orchestrator.is_managed(game_type) {
+            Ok(None)
+        } else {
+            orchestrator.prepare_request(game_type, &players).map(Some)
+        }
+    });
     let entries = match prepared {
         Ok(Ok(entries)) => entries,
         Ok(Err(notices)) => {
@@ -47,32 +57,41 @@ pub(crate) fn submit(server: &Server<'_>, game_type: &str, players: Vec<Uuid>) {
             return;
         }
     };
-    let outcome = match arena_manager_api::matches() {
-        Err(_) => Outcome::Refused("arena manager not available".to_owned()),
-        Ok(arena) => {
-            let request = StartRequest {
-                game_type: game_type.into(),
-                players: entries
-                    .into_iter()
-                    .map(|(uuid, kit)| PlayerEntry { uuid, kit })
-                    .collect(),
-            };
-            arena
-                .start_match(*server, request)
-                .match_owned(Outcome::Started, |message| {
-                    let message = message.to_string();
-                    if message.contains(CAPACITY_REJECTION) {
-                        Outcome::Busy
-                    } else {
-                        Outcome::Refused(message)
-                    }
-                })
-        }
+    let answer = match entries {
+        Some(entries) => arena_manager_api::matches().map(|arena| {
+            arena.start_match(
+                *server,
+                StartRequest {
+                    game_type: game_type.into(),
+                    players: entries
+                        .into_iter()
+                        .map(|(uuid, kit)| PlayerEntry { uuid, kit })
+                        .collect(),
+                },
+            )
+        }),
+        None => arena_manager_api::managed::matches().map(|arena| {
+            use arena_manager_api::managed::ManagedMatchesDyn as _;
+            arena.start(*server, game_type.into(), players.iter().copied().collect())
+        }),
     };
-    settle(server, game_type, players, outcome);
+    let outcome = match answer {
+        Err(message) => Outcome::Refused(message),
+        Ok(result) => result.match_owned(Outcome::Started, |error| {
+            let message = error.to_string();
+            if message == CAPACITY_REJECTION {
+                Outcome::Wait("&eall arenas are busy, you will start when one is free")
+            } else if message.starts_with(arena_manager_api::PLAYER_NOT_READY) {
+                Outcome::Wait("&ewaiting for all players to be ready")
+            } else {
+                Outcome::Refused(message)
+            }
+        }),
+    };
+    settle(server, game_type, players, outcome, first);
 }
 
-fn settle(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, outcome: Outcome) {
+fn settle(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, outcome: Outcome, first: bool) {
     match outcome {
         Outcome::Started(id) => {
             let announced = players.clone();
@@ -81,7 +100,9 @@ fn settle(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, outcome: Out
                 tell(server, player, &format!("&amatch found for {game_type}"));
             }
         }
-        Outcome::Busy => hold_and_retry(server, game_type, players),
+        Outcome::Wait(reason) => {
+            hold_and_retry(server, game_type, players, first.then_some(reason))
+        }
         Outcome::Refused(message) => {
             let notices =
                 host::with(|orchestrator| orchestrator.refuse(game_type, players, &message));
@@ -93,8 +114,12 @@ fn settle(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, outcome: Out
     }
 }
 
-fn hold_and_retry(server: &Server<'_>, game_type: &str, players: Vec<Uuid>) {
-    let first = players.clone();
+fn hold_and_retry(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, reason: Option<&str>) {
+    if let Some(reason) = reason {
+        for &player in &players {
+            tell(server, player, reason);
+        }
+    }
     let held = host::with(|orchestrator| {
         let interval = u64::from(orchestrator.config.retry_interval_ticks);
         (orchestrator.hold(game_type, players), interval)
@@ -102,13 +127,6 @@ fn hold_and_retry(server: &Server<'_>, game_type: &str, players: Vec<Uuid>) {
     let Ok((id, interval)) = held else {
         return;
     };
-    for player in first {
-        tell(
-            server,
-            player,
-            "&eall arenas are busy, you will start when one is free",
-        );
-    }
     scheduler::run_later(interval, move |server| retry(server, id));
 }
 
@@ -116,5 +134,5 @@ fn retry(server: &Server<'_>, id: u64) {
     let Ok(Some(held)) = host::with(|orchestrator| orchestrator.take_pending(id)) else {
         return;
     };
-    submit(server, &held.game_type, held.players);
+    submit_attempt(server, &held.game_type, held.players, false);
 }

@@ -67,6 +67,7 @@ fn uuid_bytes(player: u8) -> [u8; 16] {
 fn request(_host: &FakeHost, players: &[u8]) -> Request<'static> {
     Request {
         game_type: GAME,
+        managed: false,
         players: players
             .iter()
             .map(|&player| {
@@ -78,7 +79,7 @@ fn request(_host: &FakeHost, players: &[u8]) -> Request<'static> {
                     Uuid {
                         bytes: uuid_bytes(player),
                     },
-                    kit,
+                    Some(kit),
                 )
             })
             .collect(),
@@ -281,4 +282,90 @@ fn an_arena_with_a_match_is_in_use() {
         .unwrap();
     assert!(runtime.arena_in_use(GAME, ARENA));
     assert!(!runtime.arena_in_use(GAME, "other"));
+}
+
+#[test]
+fn managed_match_keeps_its_roster_until_the_controller_settles_it() {
+    use arena_manager_api::managed::PlayerOutcome;
+    let (store, config, host) = (store(), config(2), host());
+    let ctx = ctx(&store, &config);
+    let mut runtime = TestRuntime::default();
+    let mut req = request(&host, &[1, 2]);
+    for (_, kit) in &mut req.players {
+        *kit = None;
+    }
+    req.managed = true;
+    assert!(runtime.start_match(&host, &ctx, &req).is_err());
+    runtime.register_game(GAME).unwrap();
+    let id = runtime.start_match(&host, &ctx, &req).unwrap();
+    host.finish(1, OperationStatus::Ready);
+    runtime.tick(&host, &ctx, vec![]);
+    ready_all(&host);
+    runtime.tick(&host, &ctx, vec![]);
+    runtime.tick(&host, &ctx, vec![Incoming::Death(1), Incoming::Quit(2)]);
+    assert_eq!(runtime.infos()[0].state, MatchState::Running);
+    let outcomes: Vec<_> = req
+        .players
+        .iter()
+        .rev()
+        .map(|(uuid, _)| PlayerOutcome {
+            uuid: *uuid,
+            outcome: Outcome::Won,
+        })
+        .collect();
+    assert!(
+        runtime
+            .complete_managed(id, Ok(vec![outcomes[0], outcomes[0]]))
+            .is_err()
+    );
+    host.state.borrow_mut().dead.insert(1);
+    runtime.complete_managed(id, Ok(outcomes)).unwrap();
+    assert!(
+        runtime
+            .complete_managed(id, Err("duplicate".into()))
+            .is_err()
+    );
+    let result = runtime.tick(&host, &ctx, vec![]);
+    let [Emission::Finished(result)] = result.as_slice() else {
+        panic!("expected a result");
+    };
+    assert_eq!(
+        result
+            .participants
+            .iter()
+            .map(|p| (p.uuid, p.outcome))
+            .collect::<Vec<_>>(),
+        req.players
+            .iter()
+            .map(|(u, _)| (*u, Outcome::Won))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !host
+            .calls()
+            .contains(&format!("select_world(1,{LOBBY_WORLD})"))
+    );
+    // A client can queue again before its previous return has finished.
+    ready_all(&host);
+    assert!(
+        runtime
+            .start_match(&host, &ctx, &req)
+            .unwrap_err()
+            .starts_with(arena_manager_api::PLAYER_NOT_READY)
+    );
+    runtime.tick(&host, &ctx, vec![Incoming::Respawn(1)]);
+    ready_all(&host);
+    assert!(
+        runtime
+            .start_match(&host, &ctx, &req)
+            .unwrap_err()
+            .starts_with(arena_manager_api::PLAYER_NOT_READY)
+    );
+    runtime.tick(&host, &ctx, vec![]);
+    assert!(runtime.start_match(&host, &ctx, &req).is_ok());
+    assert!(
+        host.calls()
+            .contains(&format!("select_world(1,{LOBBY_WORLD})"))
+    );
+    assert_eq!(runtime.infos().len(), 1);
 }

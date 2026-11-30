@@ -44,21 +44,31 @@ pub struct Arrival<P> {
     player: P,
     world_key: String,
     spawn: Spawn,
-    kit: InventorySnapshot,
+    kit: Option<InventorySnapshot>,
     step: ArrivalStep,
     waited: u32,
 }
 
 impl<P: Copy> Arrival<P> {
-    pub fn new(player: P, world_key: String, spawn: Spawn, kit: InventorySnapshot) -> Self {
+    pub fn new(
+        player: P,
+        world_key: String,
+        spawn: Spawn,
+        kit: impl Into<Option<InventorySnapshot>>,
+    ) -> Self {
         Self {
             player,
             world_key,
             spawn,
-            kit,
+            kit: kit.into(),
             step: ArrivalStep::Switch,
             waited: 0,
         }
+    }
+
+    /// The player may already be switching into the temporary match domain.
+    pub fn transfer_started(&self) -> bool {
+        matches!(self.step, ArrivalStep::WaitReady)
     }
 
     pub fn advance<H: Host<Player = P>>(&mut self, host: &H, timeout_ticks: u32) -> Progress {
@@ -109,7 +119,10 @@ impl<P: Copy> Arrival<P> {
         };
         let result = host
             .teleport_to(self.player, &destination)
-            .and_then(|()| host.restore_inventory(self.player, &self.kit));
+            .and_then(|()| match &self.kit {
+                Some(kit) => host.restore_inventory(self.player, kit),
+                None => Ok(()),
+            });
         match result {
             Ok(()) => Progress::Done,
             Err(error) => Progress::Failed(error),
@@ -127,7 +140,7 @@ enum LobbyStep {
 /// game mode. The caller starts it only for players that are alive.
 #[derive(Debug)]
 pub struct LobbyReturn<P> {
-    player: P,
+    pub(crate) player: P,
     world: String,
     destination: Location,
     game_mode: GameMode,

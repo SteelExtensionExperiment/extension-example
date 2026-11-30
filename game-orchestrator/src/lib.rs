@@ -39,7 +39,15 @@ use crate::{
 const SIGN_KEY_SUFFIX: &str = "_sign";
 
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
+    hooks.enable_scheduler();
     hooks.on_commands(commands::register)?;
+    hooks.on_join(EventPriority::Monitor, |event| {
+        if let Err(error) =
+            host::with(|orchestrator| orchestrator.joined_server(event.player().uuid()))
+        {
+            log::error(error);
+        }
+    });
     hooks.on_quit(EventPriority::Monitor, |event| {
         let player = event.player().uuid();
         match host::with(|orchestrator| orchestrator.quit(player)) {

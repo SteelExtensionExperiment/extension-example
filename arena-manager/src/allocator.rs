@@ -66,6 +66,7 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     max_worlds: usize,
     game_type: &str,
     player_count: usize,
+    exclusive: bool,
 ) -> Result<Allocation, Rejection> {
     let entry = store
         .game_type(game_type)
@@ -90,7 +91,7 @@ pub fn allocate<W: BorrowMut<WorldView>>(
             .filter(|world: &&mut WorldView| {
                 world.readiness == WorldReadiness::Ready && world.game_type == game_type
             });
-    for world in ready_worlds {
+    for world in ready_worlds.filter(|_| !exclusive) {
         let Some(&arena) = candidates
             .iter()
             .find(|arena| !world.busy.contains(**arena))
@@ -184,7 +185,7 @@ mod tests {
     fn free_arena_in_ready_world_is_reused_and_reserved() {
         let store = store(vec![arena("a", 2), arena("b", 2)]);
         let mut worlds = [world("w1", GAME, WorldReadiness::Ready, &["a"])];
-        let result = allocate(&store, &mut worlds, 1, GAME, 2);
+        let result = allocate(&store, &mut worlds, 1, GAME, 2, false);
         assert_eq!(result, Ok(existing("w1", "b")));
         assert!(worlds[0].busy.contains("b"));
     }
@@ -193,7 +194,7 @@ mod tests {
     fn cap_counts_worlds_in_every_state() {
         let store = store(vec![arena("a", 2)]);
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 2),
+            allocate(&store, &mut no_worlds(), 1, GAME, 2, false),
             Ok(new_world("a"))
         );
         for readiness in [
@@ -203,7 +204,7 @@ mod tests {
         ] {
             let mut worlds = [world("w1", GAME, readiness, &[])];
             assert_eq!(
-                allocate(&store, &mut worlds, 1, GAME, 2),
+                allocate(&store, &mut worlds, 1, GAME, 2, false),
                 Err(Rejection::NoCapacity)
             );
         }
@@ -214,16 +215,16 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", GAME, WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false),
             Ok(existing("w1", "a"))
         );
         // Below the cap the second request gets a new world; at the cap it is rejected.
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false),
             Ok(new_world("a"))
         );
         assert_eq!(
-            allocate(&store, &mut worlds, 1, GAME, 2),
+            allocate(&store, &mut worlds, 1, GAME, 2, false),
             Err(Rejection::NoCapacity)
         );
     }
@@ -234,12 +235,12 @@ mod tests {
         gap.spawns.remove(1);
         let store = store(vec![arena("one", 1), gap, arena("ok", 2)]);
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 2),
+            allocate(&store, &mut no_worlds(), 1, GAME, 2, false),
             Ok(new_world("ok"))
         );
         let only_incomplete = self::store(vec![arena("one", 1)]);
         assert_eq!(
-            allocate(&only_incomplete, &mut no_worlds(), 1, GAME, 1),
+            allocate(&only_incomplete, &mut no_worlds(), 1, GAME, 1, false),
             Err(Rejection::NoArena {
                 game_type: GAME.to_owned(),
                 player_count: 1
@@ -250,7 +251,7 @@ mod tests {
     #[test]
     fn slot_count_must_equal_player_count() {
         let store = store(vec![arena("a", 4)]);
-        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2, false).unwrap_err();
         assert_eq!(
             error,
             Rejection::NoArena {
@@ -263,7 +264,7 @@ mod tests {
             "no complete arena for duel with 2 players"
         );
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 4),
+            allocate(&store, &mut no_worlds(), 1, GAME, 4, false),
             Ok(new_world("a"))
         );
     }
@@ -271,7 +272,7 @@ mod tests {
     #[test]
     fn unknown_game_type_is_rejected() {
         let store = store(vec![arena("a", 2)]);
-        let error = allocate(&store, &mut no_worlds(), 1, "ctf", 2).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, "ctf", 2, false).unwrap_err();
         assert_eq!(error, Rejection::UnknownGameType("ctf".to_owned()));
         assert_eq!(error.to_string(), "unknown game type ctf");
     }
@@ -281,7 +282,7 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", "ctf", WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false),
             Ok(new_world("a"))
         );
         assert!(worlds[0].busy.is_empty());
@@ -292,7 +293,7 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", GAME, WorldReadiness::Creating, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false),
             Ok(new_world("a"))
         );
     }

@@ -43,6 +43,7 @@ fn saved(result: Result<(), StoreError>) -> Result<(), String> {
 
 /// A match this orchestrator asked for and has not seen end.
 struct MatchRef {
+    disconnected: Vec<Uuid>,
     game_type: String,
     players: Vec<Uuid>,
 }
@@ -78,6 +79,13 @@ impl Orchestrator {
         }
     }
 
+    pub(crate) fn is_managed(&self, game_type: &str) -> bool {
+        self.config
+            .managed_game_types
+            .iter()
+            .any(|name| name == game_type)
+    }
+
     // --- players -----------------------------------------------------------------------
 
     /// Queues the player. Forming a match from a full queue waits until `start_match` can carry
@@ -90,7 +98,8 @@ impl Orchestrator {
             .map(String::as_str);
         let game = self.store.game_type(game_type).map(|found| GameAccess {
             enabled: found.enabled,
-            has_valid_kit: kits::resolve(&found.kits, chosen).is_some(),
+            has_valid_kit: self.is_managed(game_type)
+                || kits::resolve(&found.kits, chosen).is_some(),
         });
         self.access
             .check_join(self.in_match(player), game_type, game)?;
@@ -123,7 +132,13 @@ impl Orchestrator {
     pub(crate) fn quit(&mut self, player: Uuid) -> Vec<Notice> {
         self.queues.leave(player);
         for running in self.matches.values_mut() {
-            running.players.retain(|member| *member != player);
+            if self.config.managed_game_types.contains(&running.game_type) {
+                if running.players.contains(&player) && !running.disconnected.contains(&player) {
+                    running.disconnected.push(player);
+                }
+            } else {
+                running.players.retain(|member| *member != player);
+            }
         }
         let Some(id) = self
             .pending
@@ -142,6 +157,12 @@ impl Orchestrator {
             held.players,
             "a player left before the match started, you are back in the queue",
         )
+    }
+
+    pub(crate) fn joined_server(&mut self, player: Uuid) {
+        for running in self.matches.values_mut() {
+            running.disconnected.retain(|id| *id != player);
+        }
     }
 
     fn in_match(&self, player: Uuid) -> bool {
@@ -164,6 +185,7 @@ impl Orchestrator {
         self.matches.insert(
             id,
             MatchRef {
+                disconnected: Vec::new(),
                 game_type: game_type.to_owned(),
                 players,
             },
@@ -236,9 +258,10 @@ impl Orchestrator {
 
     /// A match failed before it ran: its players are told and re-queued at the front, in order.
     pub(crate) fn fail(&mut self, id: MatchId, message: &str) -> Vec<Notice> {
-        let Some(failed) = self.matches.remove(&id) else {
+        let Some(mut failed) = self.matches.remove(&id) else {
             return Vec::new();
         };
+        failed.players.retain(|p| !failed.disconnected.contains(p));
         self.queues.push_front(&failed.game_type, &failed.players);
         notices(
             failed.players,
@@ -548,7 +571,7 @@ impl Orchestrator {
                 .choices
                 .get(&(*player, game_type.to_owned()))
                 .map(String::as_str);
-            if kits::resolve(&found.kits, chosen).is_none() {
+            if !self.is_managed(game_type) && kits::resolve(&found.kits, chosen).is_none() {
                 return Err(format!("{name} has not chosen a kit for {game_type}"));
             }
         }
@@ -862,6 +885,21 @@ mod tests {
         assert_eq!(o.join(ALICE, "skywars"), Err(JoinRefusal::InMatch));
         o.finish(1);
         assert!(o.join(ALICE, "skywars").is_ok());
+    }
+
+    #[test]
+    fn managed_rosters_reserve_rejoin_seats_and_filter_offline_requeues() {
+        let mut o = orchestrator("managed-rejoin");
+        o.config.managed_game_types.push("skywars".into());
+        let bob = Uuid { bytes: [2; 16] };
+        assert!(o.join(ALICE, "skywars").is_ok());
+        o.begin_match(1, "skywars", vec![ALICE, bob]);
+        o.quit(ALICE);
+        o.quit(bob);
+        o.joined_server(ALICE);
+        assert_eq!(o.join(ALICE, "skywars"), Err(JoinRefusal::InMatch));
+        let notices = o.fail(1, "setup failed");
+        assert_eq!(notices.iter().map(|n| n.to).collect::<Vec<_>>(), [ALICE]);
     }
 
     #[test]

@@ -101,6 +101,11 @@ impl<K: Copy + PartialEq> Match<K> {
         self.state
     }
 
+    /// The external game has settled all participant outcomes.
+    pub fn terminate(&mut self) {
+        self.state = State::Finished;
+    }
+
     /// Whether `player` is still in the match.
     #[must_use]
     pub fn is_alive(&self, player: K) -> bool {
