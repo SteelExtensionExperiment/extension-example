@@ -46,7 +46,7 @@ impl Session {
                     && server.is_connected(player)
                 {
                     steel_extension_api::log::warn(format!(
-                        "Bedwars-Teamupgrade für {member:?}: {error}"
+                        "Could not apply team upgrades to {member:?}: {error}"
                     ));
                 }
             }
@@ -57,7 +57,7 @@ impl Session {
         if let Err(error) = api(world.drop_stack(at, &stack)) {
             let item = stack.describe();
             steel_extension_api::log::warn(format!(
-                "Bedwars-Beute wartet ({} × {}): {error}",
+                "Queued a loot drop ({} × {}): {error}",
                 item.count,
                 item.item.as_str()
             ));
@@ -125,7 +125,7 @@ impl Session {
                     && let Err(error) = api(world.drop_ender_chest(victim, forge))
                 {
                     steel_extension_api::log::warn(format!(
-                        "Bedwars-Endertruhe wartet für {:?}: {error}",
+                        "Queued an ender chest drop for {:?}: {error}",
                         victim.uuid()
                     ));
                     lock(&self.deferred_drops)
@@ -152,7 +152,7 @@ impl Session {
                                 Ok(_) => {}
                                 Err(error) => {
                                     steel_extension_api::log::warn(format!(
-                                        "Bedwars-Beute: {error}"
+                                        "Could not give the killer their loot: {error}"
                                     ));
                                     self.drop_or_queue(&world, death, stack);
                                 }
@@ -165,7 +165,9 @@ impl Session {
             })
             .and_then(|result| result);
         if let Err(error) = result {
-            steel_extension_api::log::warn(format!("Bedwars-Drops: {error}"));
+            steel_extension_api::log::warn(format!(
+                "Could not process Bed Wars death drops: {error}"
+            ));
         }
     }
 }

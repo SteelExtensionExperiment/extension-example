@@ -63,8 +63,8 @@ impl Layout {
         for (index, &upgrade) in UPGRADES.iter().enumerate() {
             let (name, icon) = upgrade.display();
             let price = upgrade.price(team).map_or_else(
-                || "Ausverkauft".to_owned(),
-                |diamonds| format!("{diamonds} Diamant"),
+                || "Sold out".to_owned(),
+                |diamonds| price_text("minecraft:diamond", diamonds),
             );
             layout.button(
                 9 + index,
@@ -79,7 +79,7 @@ impl Layout {
         let mut layout = Self::empty();
         layout.button(
             0,
-            item("nether_star").name("Schnelleinkauf"),
+            item("nether_star").name("Quick Buy"),
             Action::Page(Page::Quick),
         );
         for (index, (name, icon, _)) in CATEGORIES.iter().enumerate() {
@@ -92,14 +92,14 @@ impl Layout {
         for (index, &product) in products.iter().enumerate() {
             let offer = product.offer(gear, team, color);
             let price = if offer.available {
-                price_text(&offer.cost)
+                price_text(offer.cost.item.as_str(), offer.cost.count)
             } else {
-                "Bereits gekauft".into()
+                "Already purchased".into()
             };
-            let icon = offer
-                .item
-                .name(offer.name)
-                .lore([price.as_str(), "Umschalt-Klick: Schnelleinkauf ändern"]);
+            let icon = offer.item.name(offer.name).lore([
+                price.as_str(),
+                "Shift-click to add or remove from Quick Buy",
+            ]);
             let slot = FIRST_PRODUCT + index / PRODUCTS_PER_ROW * 9 + index % PRODUCTS_PER_ROW;
             layout.button(slot, icon, Action::Buy(product));
         }
@@ -147,9 +147,9 @@ impl Shop {
         color: &str,
     ) -> Result<(), String> {
         let (page, title) = if upgrades {
-            (Page::Upgrades, "Team-Upgrades")
+            (Page::Upgrades, "Team Upgrades")
         } else {
-            (Page::Quick, "Itemshop")
+            (Page::Quick, "Item Shop")
         };
         let layout = self.layout(player, page, state, team, color);
         let menu_id = server.open_menu_with(player, title, ROWS, layout.icons, self.handler)?;

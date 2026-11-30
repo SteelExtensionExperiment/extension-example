@@ -19,7 +19,7 @@ pub(crate) fn protect_click(event: &mut InventoryClickEvent<'_>) {
         |slot| match api(event.server().slot(event.player(), slot)) {
             Ok(item) => item.data(BOUND).is_some(),
             Err(error) => {
-                eprintln!("Bedwars Inventar: {error}");
+                eprintln!("Bed Wars inventory: {error}");
                 true
             }
         },

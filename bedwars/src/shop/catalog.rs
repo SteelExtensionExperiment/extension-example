@@ -44,25 +44,25 @@ use Product::*;
 
 pub(super) const CATEGORIES: &[(&str, &str, &[Product])] = &[
     (
-        "Blöcke",
+        "Blocks",
         "red_wool",
         &[Wool, Clay, Glass, EndStone, Ladder, Wood, Obsidian],
     ),
     (
-        "Nahkampf",
+        "Melee",
         "stone_sword",
         &[StoneSword, IronSword, DiamondSword, Stick],
     ),
     (
-        "Rüstung",
+        "Armor",
         "iron_boots",
         &[ChainArmor, IronArmor, DiamondArmor],
     ),
-    ("Werkzeuge", "wooden_pickaxe", &[Shears, Pickaxe, Axe]),
-    ("Fernkampf", "bow", &[Arrows, Bow, PowerBow, PunchBow]),
-    ("Tränke", "potion", &[Speed, Jump, Invisibility]),
+    ("Tools", "wooden_pickaxe", &[Shears, Pickaxe, Axe]),
+    ("Ranged", "bow", &[Arrows, Bow, PowerBow, PunchBow]),
+    ("Potions", "potion", &[Speed, Jump, Invisibility]),
     (
-        "Ausrüstung",
+        "Utility",
         "tnt",
         &[
             Apple, Fireball, Tnt, Pearl, Water, BridgeEgg, MagicMilk, Sponge, Tower,
@@ -116,40 +116,40 @@ impl Product {
         const GOLD: &str = "gold_ingot";
         const EMERALD: &str = "emerald";
         let (name, currency, price, count, icon) = match self {
-            Wool => ("Teamwolle", IRON, 4, 16, item(&format!("{color}_wool"))),
+            Wool => ("Team Wool", IRON, 4, 16, item(&format!("{color}_wool"))),
             Clay => (
-                "Terrakotta",
+                "Terracotta",
                 IRON,
                 12,
                 16,
                 item(&format!("{color}_terracotta")),
             ),
             Glass => (
-                "Explosionsfestes Glas",
+                "Blast-Proof Glass",
                 IRON,
                 12,
                 4,
                 ItemSpec::new(&crate::glass::key(color)),
             ),
-            EndStone => ("Endstein", IRON, 24, 16, item("end_stone")),
-            Ladder => ("Leitern", IRON, 4, 16, item("ladder")),
-            Wood => ("Eichenholz", GOLD, 4, 16, item("oak_wood")),
+            EndStone => ("End Stone", IRON, 24, 16, item("end_stone")),
+            Ladder => ("Ladders", IRON, 4, 16, item("ladder")),
+            Wood => ("Oak Wood", GOLD, 4, 16, item("oak_wood")),
             Obsidian => ("Obsidian", EMERALD, 4, 4, item("obsidian")),
-            StoneSword => ("Steinschwert", IRON, 10, 1, item("stone_sword")),
-            IronSword => ("Eisenschwert", GOLD, 7, 1, item("iron_sword")),
-            DiamondSword => ("Diamantschwert", EMERALD, 4, 1, item("diamond_sword")),
+            StoneSword => ("Stone Sword", IRON, 10, 1, item("stone_sword")),
+            IronSword => ("Iron Sword", GOLD, 7, 1, item("iron_sword")),
+            DiamondSword => ("Diamond Sword", EMERALD, 4, 1, item("diamond_sword")),
             Stick => (
-                "Rückstoßstock",
+                "Knockback Stick",
                 GOLD,
                 10,
                 1,
                 item("stick").enchant("minecraft:knockback", 1),
             ),
-            ChainArmor => ("Kettenrüstung", IRON, 40, 1, item("chainmail_boots")),
-            IronArmor => ("Eisenrüstung", GOLD, 12, 1, item("iron_boots")),
-            DiamondArmor => ("Diamantrüstung", EMERALD, 6, 1, item("diamond_boots")),
+            ChainArmor => ("Chainmail Armor", IRON, 40, 1, item("chainmail_boots")),
+            IronArmor => ("Iron Armor", GOLD, 12, 1, item("iron_boots")),
+            DiamondArmor => ("Diamond Armor", EMERALD, 6, 1, item("diamond_boots")),
             Shears => (
-                "Schere",
+                "Shears",
                 IRON,
                 20,
                 1,
@@ -157,9 +157,9 @@ impl Product {
             ),
             Pickaxe | Axe => {
                 let (name, tool, level) = if self == Pickaxe {
-                    ("Spitzhacke", "pickaxe", gear.pickaxe)
+                    ("Pickaxe", "pickaxe", gear.pickaxe)
                 } else {
-                    ("Axt", "axe", gear.axe)
+                    ("Axe", "axe", gear.axe)
                 };
                 let next = (level + 1).min(4);
                 let (currency, price) = match next {
@@ -175,17 +175,17 @@ impl Product {
                     tool_item(tool, next, team.sharpness),
                 )
             }
-            Arrows => ("Pfeile", GOLD, 2, 8, item("arrow")),
-            Bow => ("Bogen", GOLD, 12, 1, item("bow")),
+            Arrows => ("Arrows", GOLD, 2, 8, item("arrow")),
+            Bow => ("Bow", GOLD, 12, 1, item("bow")),
             PowerBow => (
-                "Stärkebogen",
+                "Power Bow",
                 GOLD,
                 24,
                 1,
                 item("bow").enchant("minecraft:power", 1),
             ),
             PunchBow => (
-                "Schlagbogen",
+                "Punch Bow",
                 EMERALD,
                 6,
                 1,
@@ -193,37 +193,37 @@ impl Product {
                     .enchant("minecraft:power", 1)
                     .enchant("minecraft:punch", 1),
             ),
-            Speed => ("Schnelligkeit II", EMERALD, 1, 1, item("potion")),
-            Jump => ("Sprungkraft V", EMERALD, 1, 1, item("potion")),
-            Invisibility => ("Unsichtbarkeit", EMERALD, 2, 1, item("potion")),
-            Apple => ("Goldener Apfel", GOLD, 3, 1, item("golden_apple")),
+            Speed => ("Speed II Potion", EMERALD, 1, 1, item("potion")),
+            Jump => ("Jump Boost V Potion", EMERALD, 1, 1, item("potion")),
+            Invisibility => ("Invisibility Potion", EMERALD, 2, 1, item("potion")),
+            Apple => ("Golden Apple", GOLD, 3, 1, item("golden_apple")),
             Fireball => (
-                "Feuerball",
+                "Fireball",
                 IRON,
                 40,
                 1,
                 item("fire_charge").with_data(SPECIAL, "fireball"),
             ),
             Tnt => ("TNT", GOLD, 4, 1, item("tnt").with_data(SPECIAL, "tnt")),
-            Pearl => ("Enderperle", EMERALD, 4, 1, item("ender_pearl")),
-            Water => ("Wassereimer", GOLD, 4, 1, item("water_bucket")),
+            Pearl => ("Ender Pearl", EMERALD, 4, 1, item("ender_pearl")),
+            Water => ("Water Bucket", GOLD, 4, 1, item("water_bucket")),
             BridgeEgg => (
-                "Brückenei",
+                "Bridge Egg",
                 EMERALD,
                 3,
                 1,
                 item("egg").with_data(SPECIAL, "bridge_egg"),
             ),
             MagicMilk => (
-                "Magische Milch",
+                "Magic Milk",
                 GOLD,
                 4,
                 1,
                 item("milk_bucket").with_data(SPECIAL, "magic_milk"),
             ),
-            Sponge => ("Schwamm", GOLD, 3, 1, item("sponge")),
+            Sponge => ("Sponge", GOLD, 3, 1, item("sponge")),
             Tower => (
-                "Verteidigungsturm",
+                "Pop-Up Tower",
                 IRON,
                 24,
                 1,

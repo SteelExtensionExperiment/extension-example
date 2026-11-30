@@ -3,6 +3,7 @@ mod catalog;
 mod menu;
 mod preferences;
 mod protection;
+mod swords;
 mod upgrades;
 
 use steel_extension_api::{
@@ -19,18 +20,21 @@ use catalog::{BOUND, Product};
 use menu::Action;
 pub(crate) use menu::Shop;
 pub(crate) use protection::protect_click;
+use swords::SwordTier;
 pub(crate) use upgrades::ShopState;
 use upgrades::Team;
 
-fn price_text(cost: &ItemSpec) -> String {
-    let currency = match cost.item.as_str() {
-        "minecraft:iron_ingot" => "Eisen",
-        "minecraft:gold_ingot" => "Gold",
-        "minecraft:diamond" => "Diamant",
-        "minecraft:emerald" => "Smaragd",
+fn price_text(item: &str, count: i32) -> String {
+    let currency = match item {
+        "minecraft:iron_ingot" => "iron",
+        "minecraft:gold_ingot" => "gold",
+        "minecraft:diamond" if count == 1 => "diamond",
+        "minecraft:diamond" => "diamonds",
+        "minecraft:emerald" if count == 1 => "emerald",
+        "minecraft:emerald" => "emeralds",
         key => key,
     };
-    format!("{} {currency}", cost.count)
+    format!("{count} {currency}")
 }
 
 pub(super) fn exchange(
@@ -41,7 +45,7 @@ pub(super) fn exchange(
     potion: Option<Effect>,
     slots: Vec<ExchangeSlot>,
 ) -> Result<(), String> {
-    let cost_text = price_text(&cost);
+    let cost_text = price_text(cost.item.as_str(), cost.count);
     let cost = api(ItemStack::from_spec(cost))?;
     let mut reward = api(ItemStack::from_spec(reward))?;
     if let Some(effect) = potion {
@@ -49,8 +53,8 @@ pub(super) fn exchange(
     }
     match api(server.exchange_inventory(player, cost, reward, slots.into_iter().collect()))? {
         ExchangeOutcome::Completed => Ok(()),
-        ExchangeOutcome::InventoryFull => Err("Dein Inventar ist voll".into()),
-        ExchangeOutcome::InsufficientItems => Err(format!("Du brauchst {cost_text}")),
+        ExchangeOutcome::InventoryFull => Err("Your inventory is full.".into()),
+        ExchangeOutcome::InsufficientItems => Err(format!("You need {cost_text}.")),
     }
 }
 pub(super) fn replace(
@@ -101,7 +105,7 @@ pub(crate) fn purchase(
     };
     // A committed team purchase still needs its effects even if its menu closed during payment.
     if let Err(error) = shop.refresh(server, click, page, state, team, color) {
-        eprintln!("Bedwars-Shop: {error}");
+        eprintln!("Bed Wars shop: {error}");
     }
     Ok(refresh)
 }
@@ -120,7 +124,7 @@ fn buy_product(
     let mut next = original;
     let offer = product.offer(&original, team, color);
     if !offer.available {
-        return Err("Diese Stufe besitzt du bereits".into());
+        return Err("You already own this tier.".into());
     }
     let mut reward = offer.item;
     let mut edits = Vec::new();
@@ -129,32 +133,34 @@ fn buy_product(
         reward = ItemSpec::empty();
         next.armor = level;
     } else {
-        let bound = if product.is_sword() {
-            Some("starter")
-        } else {
-            product.tool()
-        };
-        if let Some(bound) = bound {
-            // Upgrade the item where it is currently carried, including a full inventory.
+        let previous = if let Some(tier) = SwordTier::from_item(reward.item.as_str()) {
+            tier.upgrade_slot(server, player)?
+        } else if let Some(bound) = product.tool() {
+            let mut found = None;
             for slot in (0..36).chain([40]) {
-                let expected = api(server.capture_slot(player, slot))?;
-                if expected.describe().data(BOUND) == Some(bound) {
-                    let replacement = api(ItemStack::from_spec(reward))?;
-                    edits.push(ExchangeSlot {
-                        slot,
-                        expected,
-                        replacement,
-                    });
-                    reward = ItemSpec::empty();
+                let stack = api(server.capture_slot(player, slot))?;
+                if stack.describe().data(BOUND) == Some(bound) {
+                    found = Some((slot, stack));
                     break;
                 }
             }
-            match product {
-                Product::Pickaxe => next.pickaxe += 1,
-                Product::Axe => next.axe += 1,
-                Product::Shears => next.shears = true,
-                _ => {}
-            }
+            found
+        } else {
+            None
+        };
+        if let Some((slot, expected)) = previous {
+            edits.push(ExchangeSlot {
+                slot,
+                expected,
+                replacement: api(ItemStack::from_spec(reward))?,
+            });
+            reward = ItemSpec::empty();
+        }
+        match product {
+            Product::Pickaxe => next.pickaxe += 1,
+            Product::Axe => next.axe += 1,
+            Product::Shears => next.shears = true,
+            _ => {}
         }
     }
     exchange(server, player, offer.cost, reward, offer.potion, edits)?;

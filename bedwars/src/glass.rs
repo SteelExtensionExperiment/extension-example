@@ -34,7 +34,7 @@ pub(crate) fn register(registry: &mut ContentRegistry<'_>) -> Result<(), String>
                 .vanilla_geometry(vanilla.as_str().into()),
             item: ItemDefinition {
                 key: key.as_str().into(),
-                name: "Explosionsfestes Glas".into(),
+                name: "Blast-Proof Glass".into(),
                 appearance,
                 max_stack_size: 64,
             },

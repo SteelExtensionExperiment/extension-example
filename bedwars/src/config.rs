@@ -38,13 +38,13 @@ impl Settings {
     pub fn parse(input: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(input).map_err(|error| error.to_string())?;
         if config.arenas.is_empty() {
-            return Err("Es ist keine Bedwars-Arena eingerichtet.".into());
+            return Err("No Bed Wars arenas are configured.".into());
         }
 
         let mut keys = BTreeSet::new();
         for arena in &config.arenas {
             if !keys.insert(&arena.name) {
-                return Err(format!("Doppelte Arena {}", arena.name));
+                return Err(format!("Duplicate arena name {}", arena.name));
             }
             arena
                 .validate()
@@ -89,29 +89,28 @@ impl Arena {
                 .any(|(game, size)| game.is_empty() || !(1..=4).contains(size))
             || self.teams.len() < 2
         {
-            return Err("Name, Queue, mindestens zwei Teams und Teamgröße 1–4 erforderlich".into());
+            return Err("Each arena needs a name, at least two teams, and at least one named queue with a team size of 1–4.".into());
         }
         if (0..3).any(|axis| self.build_min[axis] >= self.build_max[axis]) {
-            return Err("Ungültige Baugrenzen".into());
+            return Err("Invalid build limits".into());
         }
         if self.diamonds.is_empty() || self.emeralds.is_empty() {
-            return Err("Diamant- und Smaragdgeneratoren erforderlich".into());
+            return Err(
+                "Each arena needs at least one diamond generator and one emerald generator.".into(),
+            );
         }
 
         let mut colors = BTreeSet::new();
         let mut markers = BTreeSet::from([self.spectator]);
         for base in &self.teams {
             if base.color.is_empty() || !colors.insert(&base.color) {
-                return Err(format!(
-                    "Ungültige oder doppelte Teamfarbe {:?}",
-                    base.color
-                ));
+                return Err(format!("Invalid or duplicate team color {:?}", base.color));
             }
             let [a, b] = base.bed;
             if a[1] != b[1] || u64::from(a[0].abs_diff(b[0])) + u64::from(a[2].abs_diff(b[2])) != 1
             {
                 return Err(format!(
-                    "Betthälften von {} müssen horizontal benachbart sein",
+                    "The two halves of the {} bed must be next to each other on the same level.",
                     base.color
                 ));
             }
@@ -125,19 +124,21 @@ impl Arena {
                 b,
             ] {
                 if !markers.insert(marker) {
-                    return Err(format!("Doppelter Marker bei {marker:?}"));
+                    return Err(format!("Duplicate marker at {marker:?}"));
                 }
             }
         }
         for marker in self.diamonds.iter().chain(&self.emeralds) {
             if !markers.insert(*marker) {
-                return Err(format!("Doppelter Generator bei {marker:?}"));
+                return Err(format!("Duplicate generator at {marker:?}"));
             }
         }
         if let Some(outside) = markers.iter().find(|pos| {
             (0..3).any(|axis| !(self.build_min[axis]..=self.build_max[axis]).contains(&pos[axis]))
         }) {
-            return Err(format!("Marker außerhalb der Baugrenzen: {outside:?}"));
+            return Err(format!(
+                "Marker at {outside:?} is outside the build limits."
+            ));
         }
         Ok(())
     }
@@ -155,10 +156,7 @@ impl Base {
                 .as_ref()
                 .is_some_and(|kind| kind.as_str() == "single")
         {
-            return Err(format!(
-                "Bei {:?} muss eine einzelne Teamtruhe stehen.",
-                self.chest
-            ));
+            return Err(format!("Expected a single team chest at {:?}.", self.chest));
         }
 
         let [a, b] = self.bed;
@@ -179,7 +177,7 @@ impl Base {
             return Ok(());
         }
         Err(format!(
-            "Bei {a:?} und {b:?} muss ein vollständiges Bett in der Teamfarbe {} stehen.",
+            "Expected both halves of a {} bed at {a:?} and {b:?}.",
             self.color
         ))
     }

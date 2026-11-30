@@ -1,14 +1,14 @@
-# Shorten erneut exportieren
+# Re-export Shorten
 
-Der Server lädt die fertige Vorlage in `server-data/world-cloner/templates/shorten`. Dieses Werkzeug ist für einen erneuten Export bei Änderungen am Steel-Speicherformat bestimmt.
+The server loads the finished template from `server-data/world-cloner/templates/shorten`. Use the exporter to rebuild it when Steel's world storage format changes.
 
-1. Das in den [Karten-Credits](../../server-data/CREDITS.md) verlinkte Quellarchiv herunterladen.
-2. In einer Python-Umgebung `nbtlib==2.0.4` installieren. Die Quelldatei wird anhand ihrer SHA-256-Prüfsumme geprüft.
-3. Im Stammverzeichnis des Steel-Checkouts ausführen. Für die Zieldaten einen neuen Pfad verwenden.
+1. Download the source archive listed in the [map credits](../../server-data/CREDITS.md).
+2. Install `nbtlib==2.0.4` in your Python environment. The extraction script verifies the archive's SHA-256 checksum.
+3. Run the following commands from the root of the Steel checkout. Choose a new directory for the exported world.
 
 ```sh
-python3 extension-example/bedwars/tools/exporter/extract.py /pfad/zur/karte.zip > /tmp/shorten.json
+python3 extension-example/bedwars/tools/exporter/extract.py /path/to/map.zip > /tmp/shorten.json
 cargo run --locked --manifest-path extension-example/bedwars/tools/exporter/Cargo.toml -- /tmp/shorten.json /tmp/shorten-export
 ```
 
-Der Exporter liest die Inseln und deren Platzierungen aus den Originalstrukturen, übernimmt Blockeigenschaften über Steels Registry und schreibt die Welt mit dem RegionManager. Die Lichtberechnung erfolgt beim Laden der Welt. Anschließend prüft das Werkzeug beide Team-Betten mit dem Template-Loader und die Unabhängigkeit zweier RAM-Klone. Den geprüften Weltordner samt `level.toml` und `region/` als Vorlage installieren.
+The exporter reads the original island structures and placements, resolves block properties through Steel's registry and writes the world with `RegionManager`. Steel calculates lighting when the world loads. The exporter then checks both team beds using the template loader and verifies that two in-memory clones are independent. Install the verified world directory, including `level.toml` and `region/`, as the template.

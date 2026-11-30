@@ -68,15 +68,15 @@ pub(super) const UPGRADES: &[Upgrade] = &[
 impl Upgrade {
     pub fn display(self) -> (&'static str, &'static str) {
         match self {
-            Sharpness => ("Schärfe", "iron_sword"),
-            Protection => ("Schutz", "iron_chestplate"),
-            Haste => ("Eile", "golden_pickaxe"),
-            Forge => ("Schmiede", "furnace"),
-            HealPool => ("Heilbereich", "beacon"),
-            BaseTrap(Trap::Blind) => ("Blendfalle", "tripwire_hook"),
-            BaseTrap(Trap::Counter) => ("Gegenangriff", "feather"),
-            BaseTrap(Trap::Alarm) => ("Alarmfalle", "redstone_torch"),
-            BaseTrap(Trap::Fatigue) => ("Ermüdungsfalle", "iron_pickaxe"),
+            Sharpness => ("Sharpness", "iron_sword"),
+            Protection => ("Protection", "iron_chestplate"),
+            Haste => ("Haste", "golden_pickaxe"),
+            Forge => ("Forge", "furnace"),
+            HealPool => ("Heal Pool", "beacon"),
+            BaseTrap(Trap::Blind) => ("Blindness Trap", "tripwire_hook"),
+            BaseTrap(Trap::Counter) => ("Counter-Offensive Trap", "feather"),
+            BaseTrap(Trap::Alarm) => ("Alarm Trap", "redstone_torch"),
+            BaseTrap(Trap::Fatigue) => ("Mining Fatigue Trap", "iron_pickaxe"),
         }
     }
 
@@ -97,9 +97,10 @@ impl Upgrade {
         player: PlayerId,
         team: &mut Team,
     ) -> Result<bool, String> {
-        let price = self
-            .price(team)
-            .ok_or("Höchste Stufe oder volle Fallenwarteschlange")?;
+        let price = self.price(team).ok_or(match self {
+            BaseTrap(_) => "Your trap queue is full.",
+            _ => "Your team already has the highest tier.",
+        })?;
         exchange(
             server,
             player,
@@ -138,7 +139,7 @@ pub(super) fn armor(
         1 => "chainmail",
         2 => "iron",
         3 => "diamond",
-        _ => return Err("Unbekannte Rüstungsstufe".into()),
+        _ => return Err("Unknown armor tier".into()),
     };
     let mut edits = Vec::new();
     for (slot, part) in ARMOR_SLOTS {
@@ -296,7 +297,7 @@ impl Trap {
     ) {
         fn notify_error<T>(result: Result<T, String>) {
             if let Err(message) = result {
-                steel_extension_api::log::warn(format!("Bedwars-Falle: {message}"));
+                steel_extension_api::log::warn(format!("Bed Wars trap: {message}"));
             }
         }
         match self {
@@ -316,11 +317,15 @@ impl Trap {
 
         let message = if self == Self::Alarm {
             match api(server.player_name(visitor)) {
-                Ok(name) => format!("Alarm! {name} von Team {attacking_color} ist in eurer Basis."),
-                Err(_) => format!("Alarm! Team {attacking_color} ist in eurer Basis."),
+                Ok(name) => {
+                    format!("Alarm! {name} from the {attacking_color} team entered your base.")
+                }
+                Err(_) => {
+                    format!("Alarm! A player from the {attacking_color} team entered your base.")
+                }
             }
         } else {
-            format!("{} ausgelöst!", BaseTrap(self).display().0)
+            format!("{} triggered!", BaseTrap(self).display().0)
         };
         for (defender, defending_home) in defenders {
             notify_error(api(server.send_message(defender, message.as_str().into())));

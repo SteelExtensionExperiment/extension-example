@@ -97,7 +97,7 @@ impl Game {
         }
         if tick.saturating_sub(chunks.requested_at) >= LOAD_TIMEOUT {
             return Err(format!(
-                "Arena {} wurde nach 60 Sekunden nicht geladen",
+                "Arena {} did not load within 60 seconds.",
                 arena.name
             ));
         }
@@ -124,7 +124,7 @@ impl Game {
                 .any(|a| a.modes.contains_key(info.game_type.as_str()))
             {
                 return Err(format!(
-                    "Keine Konfiguration für Arena {}",
+                    "No configuration found for arena {}",
                     info.arena.as_str()
                 ));
             }
@@ -152,7 +152,7 @@ fn pre_init(mut hooks: Hooks<'_>) -> ApiResult<()> {
         if let Some(game) = GAME.get()
             && let Err(error) = game.shop.shutdown()
         {
-            eprintln!("Bedwars: {error}");
+            eprintln!("Bed Wars: {error}");
         }
     });
     Ok(()).into()
@@ -177,7 +177,7 @@ fn init(context: ExtensionContext<'_>) -> ApiResult<()> {
             arena_chunks: Mutex::default(),
         };
         GAME.set(game)
-            .map_err(|_| "Bedwars wurde zweimal initialisiert".to_owned())
+            .map_err(|_| "Bed Wars was initialized twice.".to_owned())
     })();
     result.map_err(ApiString::from).into()
 }
@@ -187,7 +187,7 @@ fn tick(server: Server<'_>, tick: u64) {
     if let Some(game) = GAME.get()
         && let Err(error) = advance(game, &server, tick)
     {
-        eprintln!("Bedwars: {error}");
+        eprintln!("Bed Wars: {error}");
     }
 }
 
@@ -214,7 +214,7 @@ fn advance(game: &'static Game, server: &Server<'_>, tick: u64) -> Result<(), St
         if let Err(error) = result
             && info.state == MatchState::Running
         {
-            eprintln!("Bedwars #{}: {error}", info.id);
+            eprintln!("Bed Wars match #{}: {error}", info.id);
             api(managed.abort(*server, info.id, error.as_str().into()))?;
         }
     }
@@ -248,7 +248,7 @@ pub(crate) fn purchase(server: &Server<'_>, click: MenuClick) {
     if let Err(error) = result
         && let Err(send_error) = api(server.send_message(click.player, error.as_str().into()))
     {
-        eprintln!("Bedwars-Shop: {send_error}");
+        eprintln!("Bed Wars shop: {send_error}");
     }
 }
 

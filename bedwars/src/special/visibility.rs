@@ -34,7 +34,9 @@ pub(crate) fn clear_armor(session: &Session, server: &Server<'_>) {
         if api(server.player_location(player)).is_ok_and(|at| at.world.as_str() == session.world)
             && let Err(error) = api(server.set_armor_viewers(player, None.into()))
         {
-            steel_extension_api::log::warn(format!("Bedwars-Rüstungsanzeige: {error}"));
+            steel_extension_api::log::warn(format!(
+                "Could not reset Bed Wars armor visibility: {error}"
+            ));
         }
     }
 }

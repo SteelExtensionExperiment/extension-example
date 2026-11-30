@@ -61,7 +61,7 @@ pub fn register(hooks: &mut Hooks<'_>) {
             &session.arena.teams[team].color,
         );
         if let Err(error) = result {
-            eprintln!("Bedwars-Shop: {error}")
+            eprintln!("Bed Wars shop: {error}")
         }
     });
 
@@ -134,9 +134,9 @@ pub fn register(hooks: &mut Hooks<'_>) {
             let final_death =
                 lock(&session.rules).players[&player.uuid()].life == crate::round::Life::Eliminated;
             let message = if final_death {
-                format!("{name} ist ausgeschieden.")
+                format!("{name} was eliminated.")
             } else {
-                format!("{name} ist gefallen.")
+                format!("{name} died.")
             };
             session.announce(&server, &message);
         }

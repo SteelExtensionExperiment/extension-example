@@ -41,7 +41,7 @@ impl Preferences {
                 .enumerate()
                 .any(|(index, product)| products[..index].contains(product));
             if Uuid::parse(uuid).is_none() || products.len() > QUICK_CAPACITY || duplicate {
-                return Err(format!("Ungültiger Schnelleinkauf für {uuid}"));
+                return Err(format!("Invalid Quick Buy selection for {uuid}"));
             }
         }
 
@@ -58,7 +58,7 @@ impl Preferences {
                     let snapshot = lock(&records).clone();
                     last_write = save(&path, &snapshot);
                     if let Err(error) = &last_write {
-                        eprintln!("Bedwars Schnelleinkauf: {error}");
+                        eprintln!("Bed Wars Quick Buy: {error}");
                     }
                 }
                 last_write
@@ -80,7 +80,7 @@ impl Preferences {
 
     pub fn toggle(&self, player: Uuid, product: Product) -> Result<(), String> {
         let writer = lock(&self.writer);
-        let writer = writer.as_ref().ok_or("Der Schnelleinkauf wurde beendet")?;
+        let writer = writer.as_ref().ok_or("Quick Buy has shut down.")?;
         let mut presets = lock(&self.values);
         let list = presets
             .entry(player.to_string())
@@ -90,12 +90,12 @@ impl Preferences {
         } else if list.len() < QUICK_CAPACITY {
             list.push(product);
         } else {
-            return Err("Schnelleinkauf ist voll".into());
+            return Err("Your Quick Buy slots are full.".into());
         }
         match writer.pending.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(())) => {
-                Err("Schnelleinkauf konnte nicht gespeichert werden".into())
+                Err("Could not save your Quick Buy selection.".into())
             }
         }
     }
@@ -107,7 +107,7 @@ impl Preferences {
         drop(pending);
         worker
             .join()
-            .map_err(|_| "Hintergrundspeicher für den Schnelleinkauf ist ausgefallen".to_owned())?
+            .map_err(|_| "The Quick Buy save thread stopped unexpectedly.".to_owned())?
     }
 }
 

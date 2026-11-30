@@ -16,13 +16,13 @@ const BEDS_GONE: u64 = EMERALD_III + 360;
 const SUDDEN_DEATH: u64 = BEDS_GONE + 600;
 const MATCH_END: u64 = SUDDEN_DEATH + 120;
 const EVENTS: [(u64, &str); 7] = [
-    (DIAMOND_II, "Diamant II"),
-    (EMERALD_II, "Smaragd II"),
-    (DIAMOND_III, "Diamant III"),
-    (EMERALD_III, "Smaragd III"),
-    (BEDS_GONE, "Bettenzerstörung"),
+    (DIAMOND_II, "Diamond II"),
+    (EMERALD_II, "Emerald II"),
+    (DIAMOND_III, "Diamond III"),
+    (EMERALD_III, "Emerald III"),
+    (BEDS_GONE, "Bed Destruction"),
     (SUDDEN_DEATH, "Sudden Death"),
-    (MATCH_END, "Spielende"),
+    (MATCH_END, "Game Over"),
 ];
 const ITEM_QUERY_RADIUS: f64 = 3.0;
 const FORGE_SPLIT_RADIUS: f64 = 1.0;
@@ -132,13 +132,11 @@ impl Economy {
         }
     }
 
-    pub fn next_event(&self, tick: u64) -> String {
+    /// Next phase and seconds remaining on this match's clock.
+    pub fn next_event(&self, tick: u64) -> Option<(&'static str, u64)> {
         let second = tick.saturating_sub(self.start) / TICKS_PER_SECOND;
-        let Some((deadline, name)) = EVENTS.iter().find(|(deadline, _)| *deadline > second) else {
-            return "Spielende".into();
-        };
-        let left = deadline - second;
-        format!("{name} in {}:{:02}", left / 60, left % 60)
+        let &(deadline, name) = EVENTS.iter().find(|(deadline, _)| *deadline > second)?;
+        Some((name, deadline - second))
     }
 
     pub fn tick(
@@ -191,7 +189,7 @@ impl Economy {
             return Ok(events);
         }
         if forge_levels.len() != arena.teams.len() {
-            return Err("Anzahl der Schmieden passt nicht zu den Teams".into());
+            return Err("The number of forges must match the number of teams.".into());
         }
         let drop = DropContext {
             world,
@@ -200,7 +198,7 @@ impl Economy {
             second,
         };
         for (base, &level) in arena.teams.iter().zip(forge_levels) {
-            let iron = IRON.get(level).ok_or("Ungültige Schmiedestufe")?;
+            let iron = IRON.get(level).ok_or("Invalid forge tier")?;
             self.produce(&drop, base.forge, Resource::Iron, *iron, self.team_size > 1)?;
             self.produce(
                 &drop,
@@ -283,7 +281,7 @@ impl Economy {
                     match api!(ctx.server.give_item(player, key.into(), amount, "".into())) {
                         Ok(_) => delivered = true,
                         Err(error) => steel_extension_api::log::warn(format!(
-                            "Bedwars-Schmiede für {}: {error}",
+                            "Could not give forge resources to {}: {error}",
                             player.uuid()
                         )),
                     }
@@ -316,18 +314,22 @@ mod tests {
     fn countdown_uses_the_round_clock_and_restarts_at_each_transition() {
         let start = 100_000;
         let economy = Economy::new(start, 1);
-        assert_eq!(economy.next_event(start), "Diamant II in 6:00");
+        assert_eq!(economy.next_event(start), Some(("Diamond II", 360)));
         assert_eq!(
             economy.next_event(start + DIAMOND_II * TICKS_PER_SECOND),
-            "Smaragd II in 6:00"
+            Some(("Emerald II", 360))
         );
         assert_eq!(
             economy.next_event(start + EMERALD_III * TICKS_PER_SECOND),
-            "Bettenzerstörung in 6:00"
+            Some(("Bed Destruction", 360))
         );
         assert_eq!(
             economy.next_event(start + SUDDEN_DEATH * TICKS_PER_SECOND),
-            "Spielende in 2:00"
+            Some(("Game Over", 120))
+        );
+        assert_eq!(
+            economy.next_event(start + MATCH_END * TICKS_PER_SECOND),
+            None
         );
     }
 }

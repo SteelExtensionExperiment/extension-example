@@ -91,7 +91,7 @@ fn consume(
     use steel_extension_api::block_behavior::types::ItemStack;
     let expected = api(server.capture_slot(player, slot))?;
     if expected.describe() != stack {
-        return Err("Das gehaltene Item hat sich geändert".into());
+        return Err("The item in your hand changed.".into());
     }
     let replacement = api(expected.with_count(stack.count - 1))?;
     let exchange = ExchangeSlot {
@@ -106,7 +106,7 @@ fn consume(
         [exchange].into_iter().collect(),
     ))?;
     if result != ExchangeOutcome::Completed {
-        return Err("Das gehaltene Item hat sich geändert".into());
+        return Err("The item in your hand changed.".into());
     }
     Ok(())
 }

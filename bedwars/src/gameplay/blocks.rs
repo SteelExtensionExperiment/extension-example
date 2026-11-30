@@ -74,7 +74,7 @@ pub(super) fn register(hooks: &mut Hooks<'_>) {
             let color = &session.arena.teams[owner].color;
             session.announce(
                 &event.server(),
-                &format!("Das Bett von Team {color} wurde zerstört!"),
+                &format!("The {color} team's bed was destroyed!"),
             );
         }
     });

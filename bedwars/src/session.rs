@@ -19,6 +19,8 @@ use crate::{
     shop::ShopState,
 };
 
+const GENERATOR_LABEL_HEIGHT_BLOCKS: f64 = 2.0;
+
 pub(crate) struct Session {
     pub id: arena_manager_api::MatchId,
     pub arena: &'static Arena,
@@ -68,8 +70,8 @@ impl Session {
 
             for base in &arena.teams {
                 for (marker, title, upgrades) in [
-                    (base.shop, "Itemshop", false),
-                    (base.upgrades, "Team-Upgrades", true),
+                    (base.shop, "Item Shop", false),
+                    (base.upgrades, "Team Upgrades", true),
                 ] {
                     let mut pos = position(marker);
                     let merchant = api(world.spawn_entity("minecraft:interaction".into(), pos))?;
@@ -78,6 +80,14 @@ impl Session {
                     api(server.create_hologram(key.into(), pos, title.into(), Billboard::Center))?;
                 }
             }
+
+            for &site in &arena.diamonds {
+                let mut pos = position(site);
+                pos.y += GENERATOR_LABEL_HEIGHT_BLOCKS;
+                let label = r#"{"text":"Diamond Generator","color":"aqua"}"#;
+                api(server.create_hologram(key.into(), pos, label.into(), Billboard::Center))?;
+            }
+
             Ok(())
         })??;
 
@@ -217,7 +227,7 @@ impl Session {
         for uuid in roster {
             if let Err(error) = self.advance_player(server, uuid, tick) {
                 steel_extension_api::log::warn(format!(
-                    "Bedwars #{} Spieler {uuid}: {error}",
+                    "Bed Wars match #{}, player {uuid}: {error}",
                     self.id
                 ));
             }
@@ -230,10 +240,10 @@ impl Session {
                 .iter()
                 .find(|score| score.outcome == arena_manager_api::Outcome::Won);
             let message = winner.map_or_else(
-                || "Unentschieden.".to_owned(),
+                || "The match ended in a draw.".to_owned(),
                 |winner| {
                     let team = lock(&self.rules).players[&winner.uuid].team;
-                    format!("Team {} gewinnt!", self.arena.teams[team].color)
+                    format!("The {} team wins!", self.arena.teams[team].color)
                 },
             );
             self.announce(server, &message);
@@ -333,7 +343,10 @@ impl Session {
         }
 
         if let Err(error) = api(server.select_world(player, self.world.as_str().into())) {
-            eprintln!("Bedwars-Rejoin für {}: {error}", player.uuid());
+            eprintln!(
+                "Could not return {} to the Bed Wars match: {error}",
+                player.uuid()
+            );
         }
     }
 

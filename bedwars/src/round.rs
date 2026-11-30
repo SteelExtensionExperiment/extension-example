@@ -60,7 +60,7 @@ impl Round {
             || team_size == 0
             || team_count.checked_mul(team_size) != Some(roster.len())
         {
-            return Err("Teilnehmerzahl passt nicht zur Arena".into());
+            return Err("The player count does not match the arena capacity.".into());
         }
 
         let mut players = BTreeMap::new();
@@ -72,7 +72,7 @@ impl Round {
                 score: Score::default(),
             };
             if players.insert(id, member).is_some() {
-                return Err("Spieler mehrfach in der Teilnehmerliste".into());
+                return Err("A player appears more than once on the match roster.".into());
             }
         }
 

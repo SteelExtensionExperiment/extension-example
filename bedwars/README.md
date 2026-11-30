@@ -1,36 +1,40 @@
 # Steel Bedwars
 
-Beschützt euer Bett, kauft Ausrüstung und zerstört die Betten der anderen Teams. Solange euer Bett steht, kommt ihr nach dem Tod zurück. Das letzte verbleibende Team gewinnt.
+Defend your bed, buy equipment and destroy the other teams' beds. You respawn after death while your bed is intact. The last team standing wins.
 
-## Server einrichten
+## Set up the server
 
-Entpackt das fertige Paket in ein leeres Serververzeichnis und startet dort `./steel`. Es enthält den Server, fünf Extensions und Shorten. Die vier Queues sind geöffnet und verwenden eine vorbereitete flache Lobby. [Installation und eigene Lobby](server-data/INSTALL.md)
+Extract the server bundle into an empty directory and run `./steel` from there. It includes Steel, five extensions and the Shorten map. All four queues are open and share a flat lobby. [Installation and custom lobbies](server-data/INSTALL.md)
 
-Um das Paket selbst zu bauen, führt im äußeren Steel-Checkout diesen Befehl aus.
+For an existing installation of the original bundle, the update ZIP includes the English Bedwars extension and Shorten's updated generator configuration. [Update instructions for stock and customized arenas](server-data/INSTALL.md#update-an-existing-installation)
+
+To build the bundle yourself, run this command from the root of the Steel checkout.
 
 ```sh
 python3 extension-example/bedwars/tools/package-server.py steel-bedwars.zip
 ```
 
-| Spiel | Befehl | Spieler auf Shorten |
+| Mode | Command | Teams on Shorten |
 | --- | --- | --- |
-| Solo | `/queue join bedwars-solo` | 1 gegen 1 |
-| Doubles | `/queue join bedwars-doubles` | 2 gegen 2 |
-| Dreier | `/queue join bedwars-triples` | 3 gegen 3 |
-| Squads | `/queue join bedwars-squads` | 4 gegen 4 |
+| Solo | `/queue join bedwars-solo` | 1 vs. 1 |
+| Doubles | `/queue join bedwars-doubles` | 2 vs. 2 |
+| Triples | `/queue join bedwars-triples` | 3 vs. 3 |
+| Squads | `/queue join bedwars-squads` | 4 vs. 4 |
 
-## In der Runde
+## During a match
 
-An eurer Basis bekommt ihr Eisen und Gold. Diamant- und Smaragdgeneratoren liegen auf den Außeninseln und in der Mitte. Per Rechtsklick auf **Itemshop** oder **Team-Upgrades** öffnet ihr den jeweiligen Laden. Das HUD zeigt den Status der Teams und das nächste Ereignis.
+Collect iron and gold at your base and emeralds in the middle. On Shorten's four outer islands, diamonds drop onto the lower platform beneath each roof at Y = 100. Right-click a merchant to buy items or team upgrades. The HUD shows each team's status and the next event.
 
-Nach einer normalen Niederlage im Kampf läuft ein Respawn-Countdown. War das Bett beim Tod bereits zerstört, schaut ihr für den Rest der Runde zu. Ein bereits verdienter Respawn bleibt erhalten, wenn das Bett während des Countdowns fällt. Bei Sudden Death zieht sich die Weltgrenze zur Mitte zusammen.
+Buying a better sword replaces your best lower-tier sword in its current slot. After a death, including a fall into the void, you respawn with a wooden sword. Team Sharpness applies to that sword. Purchased armor and shears carry over. Pickaxes and axes lose one tier, down to wood.
 
-## Weitere Arenen
+If your bed is intact when you die, you respawn at your base after a countdown, even if your bed falls during the countdown. If your bed was already gone when you died, you spectate for the rest of the match. During Sudden Death, the world border shrinks toward the middle.
 
-Das Teamlayout einer Karte steht einmal in der Bedwars-Konfiguration. Der Eintrag `modes` ordnet den Queues ihre Teamgrößen zu. Der Arena-Manager benötigt für jede Queue die passende Anzahl von Spawnplätzen, der World-Cloner eine gespeicherte Steel-Welt als Vorlage. Jede laufende Runde erhält eine eigene Kopie. [Beispielkonfiguration](server-data/bedwars/config.toml) · [Karten-Credits](server-data/CREDITS.md)
+## Add an arena
 
-## Spieltest mit sechs Personen
+Define the map's team layout once in the Bedwars configuration. The `modes` table sets the team size for each queue. In Arena Manager, configure a spawn slot for every player in the queue. Register the saved Steel world as a template with World Cloner. Each match gets its own copy. [Example configuration](server-data/bedwars/config.toml) · [Map credits](server-data/CREDITS.md)
 
-1. Tretet zu sechst `bedwars-triples` bei. Prüft nach einem Tod mit intaktem Bett den Respawn an der eigenen Basis. Trennt kurz die Verbindung eines Spielers und verbindet ihn erneut, während sein Team noch ein Bett hat.
-2. Baut das gegnerische Bett ab und besiegt das gegnerische Team. Prüft in der Lobby die Siege und Niederlagen für alle sechs Teilnehmer.
-3. Begrenzt für den Kapazitätstest den Arena-Manager auf zwei Welten und tretet zu sechst `bedwars-solo` bei. Zwei Paare spielen, das dritte wartet. Zerstört ein Bett in der ersten Runde. Das zweite Paar muss an seinem eigenen Bett weiterhin respawnen können. Sobald eine Welt frei wird, soll das dritte Paar automatisch auf einer frischen Karte starten.
+## Playtest with six players
+
+1. Have all six players join `bedwars-triples`. Die while your bed is intact and check that you respawn at your own base. Have one player disconnect and rejoin while their team's bed is intact.
+2. Destroy the opposing bed and eliminate the opposing team. Check each player's win or loss in the lobby.
+3. For the capacity test, limit Arena Manager to two worlds and have all six players join `bedwars-solo`. Two pairs should play while the third waits. Destroy a bed in the first match and check that players in the second match can still respawn at their own beds. When a world becomes available, the waiting pair should start on a fresh map automatically.
