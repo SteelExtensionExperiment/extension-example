@@ -10,6 +10,7 @@ use std::{
 use rayon::ThreadPoolBuilder;
 use serde::Deserialize;
 use steel_core::{
+    block_entity::init_block_entities,
     chunk::status::ChunkStatus,
     chunk_saver::{
         PersistentBiomeData, PersistentBlockEntity, PersistentBlockState, PersistentChunk,
@@ -39,6 +40,17 @@ struct SourceState {
 struct Source {
     palette: Vec<SourceState>,
     blocks: Vec<[i32; 4]>,
+    #[serde(default)]
+    block_entities: Vec<SourceBlockEntity>,
+    spawn: Option<[i32; 3]>,
+}
+
+#[derive(Deserialize)]
+struct SourceBlockEntity {
+    pos: [i32; 3],
+    #[serde(rename = "type")]
+    kind: Identifier,
+    nbt: Vec<u8>,
 }
 
 fn resolve(source: &SourceState) -> Result<(PersistentBlockState<'static>, bool)> {
@@ -155,6 +167,7 @@ async fn main() -> Result<()> {
     let source: Source = serde_json::from_slice(&fs::read(&args[1])?)?;
     let out = Path::new(&args[2]);
     init_vanilla_registry();
+    init_block_entities();
     let generators = WorldGeneratorRegistry::new_with_builtins()?;
     let generator = Identifier::from_steel("empty");
     let config: toml::Value = toml::from_str("dimension_type = 'minecraft:overworld'")?;
@@ -162,8 +175,11 @@ async fn main() -> Result<()> {
         .validate_config(&generator, &config)?
         .dimension_type();
     let mut data = LevelData::new_with_seed(0);
-    // Top of the central island, safe for a Survival transfer.
-    data.spawn.y = 106;
+    let [x, y, z] = source.spawn.unwrap_or([0, 106, 0]);
+    data.spawn.x = x;
+    data.spawn.y = y;
+    data.spawn.z = z;
+    data.initialized = source.spawn.is_some();
     data.generation = Some(WorldGenerationSettings::from_generator_config(
         generator,
         &config,
@@ -180,6 +196,12 @@ async fn main() -> Result<()> {
         .unzip();
     if palette.first().map(|s| &s.name) != Some(&vanilla_blocks::AIR.key) {
         return Err("source palette must start with air".into());
+    }
+    let mut entities = BTreeMap::new();
+    for entity in source.block_entities {
+        if entities.insert(entity.pos, entity).is_some() {
+            return Err("duplicate block entity position".into());
+        }
     }
     let mut chunks = BTreeMap::new();
     for [x, y, z, raw_state] in source.blocks.iter().copied() {
@@ -201,14 +223,21 @@ async fn main() -> Result<()> {
         let index = ((y.rem_euclid(16) * 16 + z.rem_euclid(16)) * 16 + x.rem_euclid(16)) as usize;
         cells[index] = state;
         if has_block_entity {
+            let (entity_type, nbt_data) = match entities.remove(&[x, y, z]) {
+                Some(entity) => (Some(entity.kind), entity.nbt),
+                None => (None, Vec::new()),
+            };
             chunk.block_entities.push(PersistentBlockEntity {
                 x: x.rem_euclid(16) as u8,
                 y: y.try_into()?,
                 z: z.rem_euclid(16) as u8,
-                entity_type: None,
-                nbt_data: vec![],
+                entity_type,
+                nbt_data,
             });
         }
+    }
+    if !entities.is_empty() {
+        return Err("block entity is not attached to a valid source block".into());
     }
     let pool = ThreadPoolBuilder::new().num_threads(1).build()?;
     fs::create_dir(out)?;
@@ -260,6 +289,13 @@ async fn main() -> Result<()> {
         {
             return Err(format!("clone block at {pos:?} differs from source").into());
         }
+    }
+    if source.spawn.is_some() {
+        println!(
+            "Verified {} lobby blocks in {count} saved chunks",
+            source.blocks.len()
+        );
+        return Ok(());
     }
     let blue_pos = BlockPos::new(100, 100, 0);
     let blue_chunk = ChunkPos::new(6, 0);

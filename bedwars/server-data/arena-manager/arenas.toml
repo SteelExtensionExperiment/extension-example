@@ -1,8 +1,8 @@
 [lobby]
-world = "minecraft:overworld"
+world = "minecraft:lobby"
 x = 0.5
-y = -60.0
-z = 0.5
+y = 150.0
+z = 50.5
 yaw = 0.0
 pitch = 0.0
 game_mode = "adventure"

@@ -1,3 +1,4 @@
+mod bed_notice;
 mod hud;
 mod inventory;
 
@@ -27,6 +28,7 @@ pub(crate) struct Session {
     pub world: String,
     pub rules: Mutex<Round>,
     pub upgrades: Mutex<ShopState>,
+    pub sword_checks: Mutex<BTreeMap<Uuid, bool>>,
     pub merchants: BTreeMap<Uuid, bool>,
     economy: Mutex<Economy>,
     bases: Mutex<BTreeMap<Uuid, usize>>,
@@ -96,6 +98,7 @@ impl Session {
             arena,
             world: key.to_owned(),
             rules: Mutex::new(rules),
+            sword_checks: Mutex::default(),
             upgrades: Mutex::default(),
             merchants,
             bases: Mutex::default(),
@@ -221,6 +224,7 @@ impl Session {
         };
         for team in beds {
             self.remove_bed(server, team)?;
+            self.notify_bed_destroyed(server, team, None);
         }
 
         let roster: Vec<_> = lock(&self.rules).players.keys().copied().collect();

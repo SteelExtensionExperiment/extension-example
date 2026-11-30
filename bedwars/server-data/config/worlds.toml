@@ -11,7 +11,8 @@ type = "steel:disk"
 default = true
 
 [[domains.minecraft.worlds]]
-name = "overworld"
-generator = "minecraft:flat"
+name = "lobby"
+generator = "steel:empty"
+config = { dimension_type = "minecraft:overworld" }
 default = true
 default_gamemode = "adventure"

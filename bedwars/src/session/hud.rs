@@ -156,7 +156,7 @@ fn sidebar_lines<'a>(
 }
 
 // Use named chat colors supported by the sidebar renderer.
-fn team_color(dye: &str) -> (&str, &'static str) {
+pub(super) fn team_color(dye: &str) -> (&str, &'static str) {
     match dye {
         "white" => ("White", "white"),
         "orange" => ("Orange", "gold"),

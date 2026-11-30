@@ -1,3 +1,4 @@
+mod explosions;
 mod visibility;
 pub(crate) use visibility::{clear_armor, sync_armor};
 
@@ -45,6 +46,7 @@ pub struct SpecialState {
     hidden_armor: BTreeMap<Uuid, PlayerId>,
     milk: BTreeMap<Uuid, u64>,
     fireballs: BTreeMap<Uuid, u64>,
+    blasts: explosions::Blasts,
     eggs: Vec<Egg>,
     placements: Vec<Placement>,
     towers: Vec<Tower>,
@@ -112,6 +114,7 @@ fn consume(
 }
 
 pub fn register(hooks: &mut Hooks<'_>) {
+    explosions::register(hooks);
     hooks.on_finish_use_with(EventPriority::Highest, true, |event| {
         let stack = event.item();
         if stack.data(TAG) != Some("magic_milk") {
@@ -240,6 +243,7 @@ pub fn register(hooks: &mut Hooks<'_>) {
                     wool,
                 })
             } else {
+                state.blasts.fireball(id, tick);
                 state
                     .fireballs
                     .insert(player.uuid(), tick + FIREBALL_COOLDOWN);
@@ -398,9 +402,12 @@ impl Tower {
     }
 }
 
-pub fn tick(session: &Session, server: &Server<'_>, _tick: u64) -> Result<(), String> {
+pub fn tick(session: &Session, server: &Server<'_>, tick: u64) -> Result<(), String> {
     let (placements, eggs, mut towers) = {
         let mut state = lock(&session.special);
+        if tick.is_multiple_of(TICKS_PER_SECOND) {
+            state.blasts.expire_fireballs(tick);
+        }
         (
             std::mem::take(&mut state.placements),
             std::mem::take(&mut state.eggs),
@@ -431,7 +438,8 @@ pub fn tick(session: &Session, server: &Server<'_>, _tick: u64) -> Result<(), St
                     if api(server.player_location(owner))
                         .is_ok_and(|at| at.world.as_str() == session.world)
                     {
-                        api(world.spawn_primed_tnt(owner, pos, TNT_FUSE))?;
+                        let entity = api(world.spawn_primed_tnt(owner, pos, TNT_FUSE))?;
+                        lock(&session.special).blasts.tnt(entity);
                     }
                 }
             }

@@ -21,6 +21,7 @@ use menu::Action;
 pub(crate) use menu::Shop;
 pub(crate) use protection::protect_click;
 use swords::SwordTier;
+pub(crate) use swords::register as register_sword_events;
 pub(crate) use upgrades::ShopState;
 use upgrades::Team;
 

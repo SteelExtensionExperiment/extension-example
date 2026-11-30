@@ -71,6 +71,7 @@ pub(super) fn register(hooks: &mut Hooks<'_>) {
                 .filter(|&owner| rules.break_bed(event.player().uuid(), owner))
         };
         if let Some(owner) = broken {
+            session.notify_bed_destroyed(&event.server(), owner, Some(event.player()));
             let color = &session.arena.teams[owner].color;
             session.announce(
                 &event.server(),

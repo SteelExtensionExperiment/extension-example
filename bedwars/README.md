@@ -4,14 +4,14 @@ Defend your bed, buy equipment and destroy the other teams' beds. You respawn af
 
 ## Set up the server
 
-Extract the server bundle into an empty directory and run `./steel` from there. It includes Steel, five extensions and the Shorten map. All four queues are open and share a flat lobby. [Installation and custom lobbies](server-data/INSTALL.md)
+Extract the server bundle into an empty directory and run `./steel` from there. It includes Steel, five extensions and the Shorten map. Players spawn in Shorten’s glass waiting room. Right-click a sign to join one of the four queues. [Installation and custom lobbies](server-data/INSTALL.md)
 
-For an existing installation of the original bundle, the update ZIP includes the English Bedwars extension and Shorten's updated generator configuration. [Update instructions for stock and customized arenas](server-data/INSTALL.md#update-an-existing-installation)
+For an existing installation of the original bundle, the update ZIP includes the server, five extensions, the lobby and its queue signs. [Update instructions for stock and customized arenas](server-data/INSTALL.md#update-an-existing-installation)
 
 To build the bundle yourself, run this command from the root of the Steel checkout.
 
 ```sh
-python3 extension-example/bedwars/tools/package-server.py steel-bedwars.zip
+python3 extension-example/bedwars/tools/package-server.py steel-bedwars.zip --update-output steel-bedwars-update.zip
 ```
 
 | Mode | Command | Teams on Shorten |
@@ -23,7 +23,7 @@ python3 extension-example/bedwars/tools/package-server.py steel-bedwars.zip
 
 ## During a match
 
-Collect iron and gold at your base and emeralds in the middle. On Shorten's four outer islands, diamonds drop onto the lower platform beneath each roof at Y = 100. Right-click a merchant to buy items or team upgrades. The HUD shows each team's status and the next event.
+Collect iron and gold at your base and emeralds in the middle. On Shorten's four outer islands, diamonds drop onto the lower platform beneath each roof at Y = 100. Right-click a merchant to buy items or team upgrades. The HUD shows each team's status and the next event. When your bed falls, a red title and a dragon growl warn your team that its next deaths are final.
 
 Buying a better sword replaces your best lower-tier sword in its current slot. After a death, including a fall into the void, you respawn with a wooden sword. Team Sharpness applies to that sword. Purchased armor and shears carry over. Pickaxes and axes lose one tier, down to wood.
 

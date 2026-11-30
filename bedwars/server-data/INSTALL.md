@@ -2,18 +2,30 @@
 
 Extract the Linux x86-64 archive into an empty directory on the server. Run `./steel` from that directory. The archive includes the server executable, five native extensions and the Shorten map. On first startup, Steel creates the remaining server configuration and save data.
 
-The flat lobby is ready and all four queues are open. Two players can start a match with `/queue join bedwars-solo`. For six players, use `/queue join bedwars-triples`. Every match gets a fresh copy of the arena.
+Players spawn in the glass waiting room at (0.5, 150, 50.5). Right-click a sign to join Solo, Doubles, Triples or Squads. Two players can start a Solo match. Six can start Triples. You can also join with `/queue join bedwars-solo` or `/queue join bedwars-triples`. Each match gets a fresh copy of the arena.
 
 ## Update an existing installation
 
-Stop Steel before applying the update ZIP for the original Bedwars server bundle. It contains two files. The native extension in `extensions/bedwars.zip` provides the English in-game text. The arena configuration in `extensions/bedwars/config.toml` places Shorten's four diamond drops on the lower platforms beneath the roofs at Y = 100.
+For a server using the original bundle settings, run `stop` in the Steel console. Upload the update ZIP to the directory containing the existing `steel` executable, then run:
 
-- If you use the original bundle configuration, extract both files into your server directory, keeping their paths.
-- If you have customized your arenas, replace `extensions/bedwars.zip` and edit your existing `extensions/bedwars/config.toml`. In the `[[arenas]]` entry named `shorten`, set the middle coordinate (Y) of all four `diamonds` entries to `100`. Keep your existing X and Z coordinates and all other arena settings.
+```sh
+unzip -o steel-bedwars-update.zip
+./steel
+```
 
-Restart Steel to load the update.
+The update installs the executable and all five matching extensions. It includes the new lobby world, its spawn and signs, and Shorten’s corrected diamond generator positions. It leaves player profiles, statistics, Quick Buy preferences and queue open/closed state in place.
 
-To add Bedwars to another event server, merge the settings in `config/worlds.toml` and `extensions/` with your existing configuration. The bundled lobby return point is for the flat world. In a custom lobby, stand at the intended return point and run `/arena lobby set adventure` as an operator. Use `/orchestrator close` and `/orchestrator open` to close and reopen the queues.
+### Customized servers
+
+Extract the update into a separate directory. Copy the executable and the five extension ZIPs together. Compare these files with your live configuration before copying them:
+
+- In `config/worlds.toml`, the bundle registers `minecraft:lobby` as the default world for new arrivals. Keep any custom world registrations you still use. Players whose saved world is still registered can return to it.
+- Copy `saves/minecraft/worlds/lobby/` to install the glass waiting room. If you already have a world with that name, keep your own save and choose which lobby your server should use.
+- In `extensions/arena-manager/arenas.toml`, merge the bundled `[lobby]` settings for the round return point. For a custom lobby, stand at the intended return point and run `/arena lobby set adventure` as an operator.
+- In `extensions/game-orchestrator/signs.toml`, merge the four sign registrations if using the glass lobby. Keep sign IDs unique and set `next_id` to at least the highest assigned queue sign number.
+- In `extensions/bedwars/config.toml`, set the middle coordinate (Y) of all four `diamonds` entries for `shorten` to `100`. Keep your other arena definitions.
+
+Start Steel from the server directory. Operators can use `/orchestrator close` and `/orchestrator open` to control the queues.
 
 ## Configure arenas
 

@@ -13,9 +13,13 @@ import nbtlib
 SOURCE_SHA256 = "2ceac97b5dacfc447612b97eead109d4cef4f898102c2fa2a6ae8322e17a2ab7"
 ROOT = "[1.1.0]BedWars-Shorten/"
 
-def extract(source):
+def verify_source(source):
     if hashlib.sha256(source.read_bytes()).hexdigest() != SOURCE_SHA256:
         raise ValueError("the input must be Ex-BedWars 1.1.0 (CurseForge file 7025210)")
+
+
+def extract(source):
+    verify_source(source)
     palette = [{"name": "minecraft:air", "properties": {}}]
     blocks = {}
     with zipfile.ZipFile(source) as archive:

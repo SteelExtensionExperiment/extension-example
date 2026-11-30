@@ -65,6 +65,32 @@ pub(super) const UPGRADES: &[Upgrade] = &[
     BaseTrap(Trap::Alarm),
     BaseTrap(Trap::Fatigue),
 ];
+pub(super) fn takes_sharpness(item: &str) -> bool {
+    item.ends_with("_sword") || item.ends_with("_axe")
+}
+
+pub(super) fn enchantment_edit(
+    slot: i32,
+    expected: ItemStack,
+    spec: &ItemSpec,
+    key: &str,
+    level: u32,
+) -> Result<Option<ExchangeSlot>, String> {
+    if spec
+        .enchantments
+        .iter()
+        .any(|e| e.key.as_str() == key && e.level >= level)
+    {
+        return Ok(None);
+    }
+    let replacement = api(expected.with_enchantment(key.into(), level))?;
+    Ok(Some(ExchangeSlot {
+        slot,
+        expected,
+        replacement,
+    }))
+}
+
 impl Upgrade {
     pub fn display(self) -> (&'static str, &'static str) {
         match self {
@@ -185,18 +211,12 @@ impl ShopState {
         let default = Team::default();
         let team = self.teams.get(&team).unwrap_or(&default);
         let gear = self.gear.get(&player.uuid()).copied().unwrap_or_default();
-        let mut sword = item("wooden_sword")
-            .unbreakable(true)
-            .with_data(BOUND, "starter");
-        if team.sharpness {
-            sword = sword.enchant("minecraft:sharpness", 1);
-        }
         let mut edits = armor(server, player, gear.armor, team.protection, color)?;
         edits.push(replace(
             server,
             player,
             0,
-            api(ItemStack::from_spec(sword))?,
+            api(ItemStack::from_spec(super::swords::starter(team.sharpness)))?,
         )?);
         for (slot, name, level) in [(1, "pickaxe", gear.pickaxe), (2, "axe", gear.axe)] {
             if level > 0 {
@@ -243,27 +263,16 @@ impl ShopState {
             let expected = api(server.capture_slot(player, slot))?;
             let spec = expected.describe();
             let item_key = spec.item.as_str();
-            let (key, level) =
-                if team.sharpness && (item_key.ends_with("_sword") || item_key.ends_with("_axe")) {
-                    ("minecraft:sharpness", 1)
-                } else if spec.data(BOUND) == Some("armor") && team.protection > 0 {
-                    ("minecraft:protection", u32::from(team.protection))
-                } else {
-                    continue;
-                };
-            if spec
-                .enchantments
-                .iter()
-                .any(|e| e.key.as_str() == key && e.level >= level)
-            {
+            let (key, level) = if team.sharpness && takes_sharpness(item_key) {
+                ("minecraft:sharpness", 1)
+            } else if spec.data(BOUND) == Some("armor") && team.protection > 0 {
+                ("minecraft:protection", u32::from(team.protection))
+            } else {
                 continue;
+            };
+            if let Some(edit) = enchantment_edit(slot, expected, &spec, key, level)? {
+                edits.push(edit);
             }
-            let replacement = api(expected.with_enchantment(key.into(), level))?;
-            edits.push(ExchangeSlot {
-                slot,
-                expected,
-                replacement,
-            });
         }
         if !edits.is_empty() {
             exchange(

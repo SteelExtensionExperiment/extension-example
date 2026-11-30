@@ -38,6 +38,7 @@ pub fn register(hooks: &mut Hooks<'_>) {
 
     blocks::register(hooks);
     interaction::register(hooks);
+    crate::shop::register_sword_events(hooks);
 
     hooks.on_interact_entity_with(Highest, true, |event| {
         let player = event.player();

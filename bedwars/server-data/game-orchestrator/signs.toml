@@ -1,0 +1,37 @@
+next_id = 4
+
+[[signs]]
+id = "queue-1"
+world = "minecraft:lobby"
+x = 3
+y = 151
+z = 53
+kind = "queue"
+game_type = "bedwars-solo"
+
+[[signs]]
+id = "queue-2"
+world = "minecraft:lobby"
+x = 1
+y = 151
+z = 53
+kind = "queue"
+game_type = "bedwars-doubles"
+
+[[signs]]
+id = "queue-3"
+world = "minecraft:lobby"
+x = -1
+y = 151
+z = 53
+kind = "queue"
+game_type = "bedwars-triples"
+
+[[signs]]
+id = "queue-4"
+world = "minecraft:lobby"
+x = -3
+y = 151
+z = 53
+kind = "queue"
+game_type = "bedwars-squads"
