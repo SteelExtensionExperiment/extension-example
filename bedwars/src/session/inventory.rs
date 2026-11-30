@@ -4,7 +4,15 @@ use crate::{
     round::Life,
     shop::{self, Shop},
 };
-use steel_extension_api::{Server, events::DeathEvent, items::ItemSpec, menus::MenuClick};
+use steel_extension_api::{
+    Position, Server, World, block_behavior::types::ItemStack, events::DeathEvent, items::ItemSpec,
+    menus::MenuClick, players::Uuid, worlds::StoredStack,
+};
+
+pub(super) enum PendingDrop {
+    Stack(Position, StoredStack),
+    EnderChest(Position, Uuid),
+}
 
 impl Session {
     pub fn purchase(
@@ -33,13 +41,64 @@ impl Session {
                 .map(|(&id, _)| id)
                 .collect();
             for member in members {
-                if let Some(player) = Option::from(server.player_by_uuid(member)) {
-                    lock(&self.upgrades).refresh_upgrades(server, player, team)?;
+                if let Some(player) = Option::from(server.player_by_uuid(member))
+                    && let Err(error) = lock(&self.upgrades).refresh_upgrades(server, player, team)
+                    && server.is_connected(player)
+                {
+                    steel_extension_api::log::warn(format!(
+                        "Bedwars-Teamupgrade für {member:?}: {error}"
+                    ));
                 }
             }
         }
         Ok(())
     }
+    fn drop_or_queue(&self, world: &World<'_>, at: Position, stack: ItemStack) {
+        if let Err(error) = api(world.drop_stack(at, &stack)) {
+            let item = stack.describe();
+            steel_extension_api::log::warn(format!(
+                "Bedwars-Beute wartet ({} × {}): {error}",
+                item.count,
+                item.item.as_str()
+            ));
+            lock(&self.deferred_drops).push_back(PendingDrop::Stack(at, stack.store()));
+        }
+    }
+
+    pub(super) fn retry_drops(&self, server: &Server<'_>, tick: u64) -> Result<(), String> {
+        const RETRY_INTERVAL: u64 = 5 * crate::round::TICKS_PER_SECOND;
+        const MAX_ATTEMPTS: usize = 16;
+        if !tick.is_multiple_of(RETRY_INTERVAL) || lock(&self.deferred_drops).is_empty() {
+            return Ok(());
+        }
+        server.with_world(&self.world, |world| {
+            let batch = {
+                let mut queue = lock(&self.deferred_drops);
+                let count = queue.len().min(MAX_ATTEMPTS);
+                queue.drain(..count).collect::<Vec<_>>()
+            };
+            for pending in batch {
+                let failed = match &pending {
+                    PendingDrop::Stack(at, stored) => {
+                        api(world.drop_stack(*at, &stored.copy_stack())).is_err()
+                    }
+                    PendingDrop::EnderChest(at, uuid) => {
+                        // The chest follows its owner across a death respawn. A player
+                        // who leaves the match retains its remaining contents.
+                        Option::from(server.player_by_uuid(*uuid)).is_some_and(|player| {
+                            api(server.player_location(player))
+                                .is_ok_and(|at| at.world.as_str() == self.world)
+                                && api(world.drop_ender_chest(player, *at)).is_err()
+                        })
+                    }
+                };
+                if failed {
+                    lock(&self.deferred_drops).push_back(pending);
+                }
+            }
+        })
+    }
+
     pub fn drop_resources(&self, event: &mut DeathEvent<'_>) {
         if !event.has_inventory_drops() {
             return;
@@ -61,32 +120,26 @@ impl Session {
         let forge = position(self.arena.teams[team].forge);
         let result = server
             .with_world(&self.world, |world| {
-                let drop_at = |at, stack| {
-                    if let Err(message) = api(world.drop_stack(at, stack)) {
-                        steel_extension_api::log::warn(format!(
-                            "Bedwars-Drop für {:?}: {message}",
-                            victim.uuid()
-                        ));
-                    }
-                };
                 let inventory = api(event.take_inventory_drops())?;
-                if matches!(route, LootRoute::Forge) {
-                    match api(server.take_ender_chest(victim)) {
-                        Ok(chest) => {
-                            for stack in chest {
-                                drop_at(forge, stack);
-                            }
-                        }
-                        Err(message) => {
-                            steel_extension_api::log::warn(format!("Bedwars-Endertruhe: {message}"))
-                        }
-                    }
+                if matches!(route, LootRoute::Forge)
+                    && let Err(error) = api(world.drop_ender_chest(victim, forge))
+                {
+                    steel_extension_api::log::warn(format!(
+                        "Bedwars-Endertruhe wartet für {:?}: {error}",
+                        victim.uuid()
+                    ));
+                    lock(&self.deferred_drops)
+                        .push_back(PendingDrop::EnderChest(forge, victim.uuid()));
                 }
                 for stack in inventory {
                     let item = stack.describe();
                     match route {
-                        LootRoute::Forge if transferable(&item) => drop_at(forge, stack),
-                        LootRoute::Ground if currency(&item) => drop_at(death, stack),
+                        LootRoute::Forge if transferable(&item) => {
+                            self.drop_or_queue(&world, forge, stack)
+                        }
+                        LootRoute::Ground if currency(&item) => {
+                            self.drop_or_queue(&world, death, stack)
+                        }
                         LootRoute::Killer(recipient) if currency(&item) => {
                             match api(server.insert_stack(recipient, &stack)) {
                                 Ok(remainder) if remainder.describe().count > 0 => {
@@ -94,14 +147,14 @@ impl Session {
                                         Ok(at) if at.world.as_str() == self.world => at.position(),
                                         _ => death,
                                     };
-                                    drop_at(at, remainder);
+                                    self.drop_or_queue(&world, at, remainder);
                                 }
                                 Ok(_) => {}
                                 Err(error) => {
                                     steel_extension_api::log::warn(format!(
                                         "Bedwars-Beute: {error}"
                                     ));
-                                    drop_at(death, stack);
+                                    self.drop_or_queue(&world, death, stack);
                                 }
                             }
                         }

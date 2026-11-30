@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(crate) struct Session {
+    pub id: arena_manager_api::MatchId,
     pub arena: &'static Arena,
     pub world: String,
     pub rules: Mutex<Round>,
@@ -29,6 +30,9 @@ pub(crate) struct Session {
     bases: Mutex<BTreeMap<Uuid, usize>>,
     pub special: Mutex<crate::special::SpecialState>,
     reconnect_after: Mutex<BTreeMap<Uuid, u64>>,
+    deferred_drops: Mutex<std::collections::VecDeque<inventory::PendingDrop>>,
+    pending_kit: Mutex<BTreeSet<Uuid>>,
+    reported: Mutex<BTreeMap<Uuid, bool>>,
     pub waiting: Mutex<BTreeSet<Uuid>>,
 }
 
@@ -59,7 +63,7 @@ impl Session {
 
         server.with_world(key, |world| -> Result<(), String> {
             for base in &arena.teams {
-                base.check_bed(&world)?;
+                base.check_layout(&world)?;
             }
 
             for base in &arena.teams {
@@ -78,6 +82,7 @@ impl Session {
         })??;
 
         let session = Self {
+            id: info.id,
             arena,
             world: key.to_owned(),
             rules: Mutex::new(rules),
@@ -86,16 +91,12 @@ impl Session {
             bases: Mutex::default(),
             economy: Mutex::new(Economy::new(tick, team_size)),
             waiting: Mutex::default(),
+            reported: Mutex::default(),
+            pending_kit: Mutex::new(roster.into_iter().collect()),
             reconnect_after: Mutex::default(),
             special: Mutex::default(),
+            deferred_drops: Mutex::default(),
         };
-        for (slot, &uuid) in roster.iter().enumerate() {
-            if let Some(player) = Option::from(server.player_by_uuid(uuid)) {
-                session.equip(server, player, slot / team_size)?;
-            } else {
-                lock(&session.rules).disconnect(uuid, tick);
-            }
-        }
         Ok(session)
     }
 
@@ -214,45 +215,14 @@ impl Session {
 
         let roster: Vec<_> = lock(&self.rules).players.keys().copied().collect();
         for uuid in roster {
-            let Some(player) = Option::from(server.player_by_uuid(uuid)) else {
-                lock(&self.rules).disconnect(uuid, tick);
-                continue;
-            };
-            if !server.player_ready(player) {
-                continue;
-            }
-            let life = lock(&self.rules).players[&uuid].life;
-            let current = match api(server.player_location(player)) {
-                Ok(current) => current,
-                Err(_) if !server.is_connected(player) => continue,
-                Err(error) => return Err(error),
-            };
-            if current.world.as_str() != self.world {
-                if life == Life::Disconnected {
-                    self.request_rejoin(server, player, tick);
-                }
-                continue;
-            }
-            if life == Life::Disconnected && lock(&self.rules).rejoin(uuid, tick) {
-                lock(&self.waiting).insert(uuid);
-                lock(&self.reconnect_after).remove(&uuid);
-            }
-            if lock(&self.waiting).remove(&uuid) {
-                api(server.set_game_mode(player, GameMode::Spectator))?;
-                self.teleport(server, player, self.arena.spectator)?;
-            }
-            let team = {
-                let mut rules = lock(&self.rules);
-                rules.respawn(uuid, tick).then(|| rules.players[&uuid].team)
-            };
-            if let Some(team) = team {
-                self.equip(server, player, team)?;
-            }
-            if tick.is_multiple_of(TICKS_PER_SECOND) {
-                self.visit_base(server, player, tick)?;
-                self.hud(server, player, tick)?;
+            if let Err(error) = self.advance_player(server, uuid, tick) {
+                steel_extension_api::log::warn(format!(
+                    "Bedwars #{} Spieler {uuid}: {error}",
+                    self.id
+                ));
             }
         }
+        self.retry_drops(server, tick)?;
         crate::special::tick(self, server, tick)?;
         let outcomes = lock(&self.rules).results(events.time_up);
         if let Some(scores) = &outcomes {
@@ -269,6 +239,84 @@ impl Session {
             self.announce(server, &message);
         }
         Ok(outcomes)
+    }
+
+    fn advance_player(&self, server: &Server<'_>, uuid: Uuid, tick: u64) -> Result<(), String> {
+        let life = lock(&self.rules).players[&uuid].life;
+        if life == Life::Left {
+            return Ok(());
+        }
+        let Some(player) = Option::from(server.player_by_uuid(uuid)) else {
+            lock(&self.rules).disconnect(uuid, tick);
+            lock(&self.pending_kit).remove(&uuid);
+            return Ok(());
+        };
+        if !server.player_ready(player) {
+            return Ok(());
+        }
+        let location = api(server.player_location(player))?;
+        if location.world.as_str() != self.world {
+            if life == Life::Disconnected {
+                self.request_rejoin(server, player, tick);
+            } else {
+                lock(&self.rules).leave_world(uuid, tick);
+                lock(&self.bases).remove(&uuid);
+                lock(&self.waiting).remove(&uuid);
+                lock(&self.pending_kit).remove(&uuid);
+                if let Some(game) = crate::GAME.get() {
+                    game.shop.forget(player);
+                }
+                api(server.clear_sidebar(player))?;
+            }
+            return Ok(());
+        }
+        if life == Life::Disconnected && lock(&self.rules).rejoin(uuid, tick) {
+            lock(&self.waiting).insert(uuid);
+            lock(&self.reconnect_after).remove(&uuid);
+        }
+        if lock(&self.waiting).contains(&uuid) {
+            api(server.set_game_mode(player, GameMode::Spectator))?;
+            self.teleport(server, player, self.arena.spectator)?;
+            lock(&self.waiting).remove(&uuid);
+        }
+        let (playing, team) = {
+            let mut rules = lock(&self.rules);
+            if rules.respawn(uuid, tick) {
+                lock(&self.pending_kit).insert(uuid);
+            }
+            let member = &rules.players[&uuid];
+            (member.life == Life::Playing, member.team)
+        };
+        if playing && lock(&self.pending_kit).contains(&uuid) {
+            self.equip(server, player, team)?;
+            lock(&self.pending_kit).remove(&uuid);
+        }
+        if tick.is_multiple_of(TICKS_PER_SECOND) {
+            self.visit_base(server, player, tick)?;
+            self.hud(server, player, tick)?;
+        }
+        crate::special::sync_armor(self, server, player)?;
+        Ok(())
+    }
+
+    pub fn report_eliminations(&self) -> Result<(), String> {
+        use arena_manager_api::managed::{self, ManagedMatchesDyn as _};
+        let changes = {
+            let rules = lock(&self.rules);
+            let reported = lock(&self.reported);
+            rules
+                .players
+                .iter()
+                .filter(|(_, p)| !p.life.survives())
+                .map(|(&id, p)| (id, p.life == Life::Left))
+                .filter(|(id, departed)| reported.get(id) != Some(departed))
+                .collect::<Vec<_>>()
+        };
+        for (id, departed) in changes {
+            api(managed::matches()?.eliminate(self.id, id, departed))?;
+            lock(&self.reported).insert(id, departed);
+        }
+        Ok(())
     }
 
     fn request_rejoin(&self, server: &Server<'_>, player: PlayerId, tick: u64) {
@@ -296,40 +344,60 @@ impl Session {
             lock(&self.bases).remove(&player.uuid());
             return Ok(());
         };
-        let location = api(server.player_location(player))?;
-        let owner = self.arena.teams.iter().position(|base| {
-            let at = position(base.bed[0]);
+        let at_base = |bed, location: &Location| {
+            let at = position(bed);
             (at.x - location.x).powi(2) + (at.y - location.y).powi(2) + (at.z - location.z).powi(2)
                 <= ISLAND_RADIUS.powi(2)
-        });
+        };
+        let location = api(server.player_location(player))?;
+        let owner = self
+            .arena
+            .teams
+            .iter()
+            .position(|base| at_base(base.bed[0], &location));
         let Some(owner) = owner else {
             lock(&self.bases).remove(&player.uuid());
             return Ok(());
         };
 
-        if lock(&self.bases).insert(player.uuid(), owner) == Some(owner) && owner != team {
+        let previous = lock(&self.bases).insert(player.uuid(), owner);
+        if owner == team {
+            if lock(&self.upgrades).has_heal_pool(owner) {
+                let effect =
+                    steel_extension_api::effects::Effect::new("minecraft:regeneration", 40, 1);
+                api(server.add_effect(player, effect))?;
+            }
             return Ok(());
         }
-        if owner != team
-            && (!lock(&self.rules).teams[owner].has_bed
-                || lock(&self.special).milk_active(player.uuid(), tick))
+        if previous == Some(owner)
+            || !lock(&self.rules).teams[owner].has_bed
+            || lock(&self.special).milk_active(player.uuid(), tick)
         {
             return Ok(());
         }
-        let defenders = {
-            let bases = lock(&self.bases);
-            let rules = lock(&self.rules);
-            bases
-                .iter()
-                .filter(|(id, base)| {
-                    **base == owner
-                        && rules.players[id].team == owner
-                        && rules.players[id].life == Life::Playing
-                })
-                .filter_map(|(&id, _)| Option::from(server.player_by_uuid(id)))
-                .collect::<Vec<_>>()
+        let Some(trap) = lock(&self.upgrades).take_trap(owner) else {
+            return Ok(());
         };
-        lock(&self.upgrades).enter_base(server, owner, team, player, &defenders, tick)?;
+        let members: Vec<_> = lock(&self.rules)
+            .players
+            .iter()
+            .filter(|(_, member)| {
+                member.team == owner
+                    && matches!(member.life, Life::Playing | Life::Respawning { .. })
+            })
+            .map(|(&id, member)| (id, member.life))
+            .collect();
+        let defenders = members.into_iter().filter_map(|(id, life)| {
+            let defender = Option::from(server.player_by_uuid(id))?;
+            let location = api(server.player_location(defender)).ok()?;
+            if location.world.as_str() != self.world {
+                return None;
+            }
+            let defending_home =
+                life == Life::Playing && at_base(self.arena.teams[owner].bed[0], &location);
+            Some((defender, defending_home))
+        });
+        trap.trigger(server, player, &self.arena.teams[team].color, defenders);
         Ok(())
     }
 }

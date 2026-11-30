@@ -28,6 +28,7 @@ pub struct Base {
     pub color: String,
     pub spawn: Marker,
     pub bed: [Marker; 2],
+    pub chest: Marker,
     pub shop: Marker,
     pub upgrades: Marker,
     pub forge: Marker,
@@ -64,6 +65,7 @@ impl Arena {
                     base.spawn,
                     base.bed[0],
                     base.bed[1],
+                    base.chest,
                     base.forge,
                     base.shop,
                     base.upgrades,
@@ -113,7 +115,15 @@ impl Arena {
                     base.color
                 ));
             }
-            for marker in [base.spawn, base.shop, base.upgrades, base.forge, a, b] {
+            for marker in [
+                base.spawn,
+                base.shop,
+                base.upgrades,
+                base.forge,
+                base.chest,
+                a,
+                b,
+            ] {
                 if !markers.insert(marker) {
                     return Err(format!("Doppelter Marker bei {marker:?}"));
                 }
@@ -134,9 +144,22 @@ impl Arena {
 }
 
 impl Base {
-    pub fn check_bed(&self, world: &steel_extension_api::World<'_>) -> Result<(), String> {
+    pub fn check_layout(&self, world: &steel_extension_api::World<'_>) -> Result<(), String> {
         use crate::{api, session::block};
-        use steel_extension_api::parse_block_state;
+        use steel_extension_api::{block_key, parse_block_state};
+
+        let chest = api(world.block(block(self.chest)))?;
+        if block_key(chest).as_str() != "minecraft:chest"
+            || !chest
+                .property("type".into())
+                .as_ref()
+                .is_some_and(|kind| kind.as_str() == "single")
+        {
+            return Err(format!(
+                "Bei {:?} muss eine einzelne Teamtruhe stehen.",
+                self.chest
+            ));
+        }
 
         let [a, b] = self.bed;
         let (forward, back) = match (b[0].cmp(&a[0]), b[2].cmp(&a[2])) {

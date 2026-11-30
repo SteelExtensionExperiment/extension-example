@@ -1,5 +1,5 @@
 use super::{playable, session};
-use crate::{api, config::Marker, lock, round::Round};
+use crate::{config::Marker, lock, round::Round};
 use steel_extension_api::{
     BlockPos, Hooks, block_key,
     events::EventPriority::{Highest, Monitor},
@@ -10,6 +10,17 @@ pub(super) fn marker(pos: BlockPos) -> Marker {
 }
 
 pub(super) fn register(hooks: &mut Hooks<'_>) {
+    hooks.on_bucket_empty_with(Highest, true, |event| {
+        let Some(session) = playable(event.world().key().as_str(), || event.set_cancelled(true))
+        else {
+            return;
+        };
+        if session.active_team(event.player()).is_none() || !session.buildable(marker(event.pos()))
+        {
+            event.set_cancelled(true);
+        }
+    });
+
     hooks.on_block_place_with(Highest, true, |event| {
         let Some(session) = playable(event.world().key().as_str(), || event.set_cancelled(true))
         else {
@@ -78,13 +89,7 @@ pub(super) fn register(hooks: &mut Hooks<'_>) {
             .blocks()
             .iter()
             .copied()
-            .filter(|pos| {
-                if !rules.placed.contains(&marker(*pos)) {
-                    return false;
-                }
-                api(world.block(*pos))
-                    .is_ok_and(|state| !block_key(state).as_str().ends_with("glass"))
-            })
+            .filter(|pos| rules.placed.contains(&marker(*pos)))
             .collect();
         event.set_blocks(blocks.as_slice().into());
     });

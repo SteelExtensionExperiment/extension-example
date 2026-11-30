@@ -1,3 +1,6 @@
+mod visibility;
+pub(crate) use visibility::{clear_armor, sync_armor};
+
 use std::collections::{BTreeMap, VecDeque};
 
 use steel_extension_api::{
@@ -39,6 +42,7 @@ const BLOCKS_PER_TOWER_TICK: usize = 2;
 
 #[derive(Default)]
 pub struct SpecialState {
+    hidden_armor: BTreeMap<Uuid, PlayerId>,
     milk: BTreeMap<Uuid, u64>,
     fireballs: BTreeMap<Uuid, u64>,
     eggs: Vec<Egg>,

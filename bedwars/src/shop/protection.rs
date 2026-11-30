@@ -5,6 +5,11 @@ use super::catalog::BOUND;
 use crate::api;
 
 pub(crate) fn protect_click(event: &mut InventoryClickEvent<'_>) {
+    // The personal inventory's result is slot 0, followed by its four crafting inputs.
+    if event.container_id() == 0 && (0..=4).contains(&event.slot()) {
+        event.set_cancelled(true);
+        return;
+    }
     let blocked = blocks_transfer(
         event.player_slot().into(),
         event.click(),

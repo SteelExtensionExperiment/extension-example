@@ -278,10 +278,19 @@ impl Economy {
                 .filter(|player| ctx.active.contains(&player.uuid()))
                 .collect();
             if players.len() > 1 {
+                let mut delivered = false;
                 for player in players {
-                    api!(ctx.server.give_item(player, key.into(), amount, "".into()))?;
+                    match api!(ctx.server.give_item(player, key.into(), amount, "".into())) {
+                        Ok(_) => delivered = true,
+                        Err(error) => steel_extension_api::log::warn(format!(
+                            "Bedwars-Schmiede für {}: {error}",
+                            player.uuid()
+                        )),
+                    }
                 }
-                return Ok(());
+                if delivered {
+                    return Ok(());
+                }
             }
         }
         api!(ctx.world.drop_item_with_velocity(

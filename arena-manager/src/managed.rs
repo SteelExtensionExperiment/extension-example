@@ -49,6 +49,19 @@ impl ManagedMatches for ManagedService {
             .map_err(ApiString::from)
             .into()
     }
+    extern "C" fn eliminate(&self, id: MatchId, player: Uuid, departed: bool) -> ApiResult<()> {
+        let result = ArenaManager::get().and_then(|manager| {
+            let released = manager.runtime().eliminate(id, player, departed)?;
+            if released {
+                let result = steel_extension_api::hooks::do_action(
+                    &arena_manager_api::managed::PlayerDeparted { id, player },
+                );
+                result.match_owned(|()| (), |error| steel_extension_api::log::warn(&error));
+            }
+            Ok(())
+        });
+        result.map_err(ApiString::from).into()
+    }
     extern "C" fn finish<'a>(
         &self,
         _server: Server<'a>,

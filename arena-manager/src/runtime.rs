@@ -4,6 +4,8 @@
 //! Generic over the player and operation handles of [`Host`] so it runs against the test fake.
 //! Locks: the runtime is locked before the arena store; nothing here calls hook actions, which
 //! the caller emits from the returned [`Emission`]s after releasing every lock.
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
     allocator::{Allocation, allocate},
     config::Config,
@@ -59,6 +61,8 @@ struct Member<P> {
     name: String,
     arrival: Arrival<P>,
     placed: bool,
+    eliminated: bool,
+    departed: bool,
 }
 
 struct Record<P> {
@@ -81,7 +85,8 @@ impl<P: Copy + PartialEq> Record<P> {
 pub struct Runtime<P, O> {
     worlds: Worlds<O>,
     records: Vec<Record<P>>,
-    managed_games: std::collections::BTreeSet<String>,
+    managed_games: BTreeSet<String>,
+    last_arena: BTreeMap<String, String>,
     /// Dead players, moved to the lobby once they respawn.
     waiting_respawn: Vec<Uuid>,
     lobby_returns: Vec<LobbyReturn<P>>,
@@ -94,7 +99,8 @@ impl<P, O> Default for Runtime<P, O> {
         Self {
             worlds: Worlds::default(),
             records: Vec::new(),
-            managed_games: Default::default(),
+            managed_games: BTreeSet::new(),
+            last_arena: BTreeMap::new(),
             waiting_respawn: Vec::new(),
             lobby_returns: Vec::new(),
             next_match_id: 1,
@@ -116,6 +122,19 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
             return Err(format!("empty or already claimed game type {game:?}"));
         }
         Ok(())
+    }
+
+    pub fn eliminate(&mut self, id: MatchId, uuid: Uuid, departed: bool) -> Result<bool, String> {
+        let member = self
+            .records
+            .iter_mut()
+            .find(|r| r.id == id && r.managed && r.rules.state() == State::Running)
+            .and_then(|record| record.members.iter_mut().find(|m| m.uuid == uuid))
+            .ok_or_else(|| format!("unknown managed participant {uuid:?} in match {id}"))?;
+        member.eliminated = true;
+        let released = departed && !member.departed;
+        member.departed |= departed;
+        Ok(released)
     }
 
     pub fn complete_managed(
@@ -178,12 +197,18 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
             request.game_type,
             players.len(),
             request.managed,
+            self.last_arena.get(request.game_type).map(String::as_str),
         )
         .map_err(|rejection| rejection.to_string())?;
         let (arena, world_key, world_ready) = match allocation {
             Allocation::Existing { world, arena } => (arena, world, true),
             Allocation::NewWorld { arena } => {
-                let key = self.request_world(host, ctx, request.game_type, &arena)?;
+                let key =
+                    self.request_world(host, ctx, request.game_type, &arena, request.managed)?;
+                if request.managed {
+                    self.last_arena
+                        .insert(request.game_type.to_owned(), arena.clone());
+                }
                 (arena, key, false)
             }
         };
@@ -208,6 +233,8 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                 name,
                 arrival: Arrival::new(player, world_key.clone(), spawn, kit.clone()),
                 placed: false,
+                eliminated: false,
+                departed: false,
             })
             .collect();
         let id = self.next_match_id;
@@ -252,11 +279,12 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
             {
                 return Err(format!("{}{name}", arena_manager_api::PLAYER_NOT_READY));
             }
-            if self
-                .records
-                .iter()
-                .any(|record| record.members.iter().any(|member| member.uuid == *uuid))
-            {
+            if self.records.iter().any(|record| {
+                record
+                    .members
+                    .iter()
+                    .any(|member| member.uuid == *uuid && !member.departed)
+            }) {
                 return Err(format!("player {name} is already in a match"));
             }
             players.push((player, *uuid, name));
@@ -271,15 +299,19 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
         ctx: &Context<'_>,
         game_type: &str,
         arena: &str,
+        managed: bool,
     ) -> Result<String, String> {
         let entry = ctx
             .store
             .game_type(game_type)
             .ok_or_else(|| format!("unknown game type {game_type}"))?;
-        let template = entry
-            .template
-            .as_deref()
-            .ok_or_else(|| format!("game type {game_type} has no template; run /arena template"))?;
+        let template = if managed {
+            ctx.store.arena(game_type, arena)?.template.as_deref()
+        } else {
+            None
+        }
+        .or(entry.template.as_deref())
+        .ok_or_else(|| format!("game type {game_type} has no template; run /arena template"))?;
         let info = host
             .templates()?
             .into_iter()
@@ -328,7 +360,7 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                     .iter()
                     .map(|member| MatchPlayer {
                         uuid: member.uuid,
-                        alive: record.rules.is_alive(member.player),
+                        alive: !member.eliminated && record.rules.is_alive(member.player),
                     })
                     .collect(),
             })
@@ -463,7 +495,12 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
             let online: Vec<P> = record
                 .members
                 .iter()
+                .filter(|member| !member.departed)
                 .filter_map(|member| host.player_by_uuid(member.uuid))
+                .filter(|player| {
+                    host.player_world(*player)
+                        .is_ok_and(|world| world == record.world_key)
+                })
                 .collect();
             let emission = match completion {
                 Ok(outcomes) => Emission::Finished(MatchFinished {

@@ -129,7 +129,7 @@ impl Product {
                 IRON,
                 12,
                 4,
-                item(&format!("{color}_stained_glass")),
+                ItemSpec::new(&crate::glass::key(color)),
             ),
             EndStone => ("Endstein", IRON, 24, 16, item("end_stone")),
             Ladder => ("Leitern", IRON, 4, 16, item("ladder")),
@@ -167,7 +167,13 @@ impl Product {
                     3 => (GOLD, 3),
                     _ => (GOLD, 6),
                 };
-                (name, currency, price, 1, tool_item(tool, next))
+                (
+                    name,
+                    currency,
+                    price,
+                    1,
+                    tool_item(tool, next, team.sharpness),
+                )
             }
             Arrows => ("Pfeile", GOLD, 2, 8, item("arrow")),
             Bow => ("Bogen", GOLD, 12, 1, item("bow")),
@@ -253,7 +259,7 @@ impl Product {
     }
 }
 
-pub(super) fn tool_item(tool: &str, level: u8) -> ItemSpec {
+pub(super) fn tool_item(tool: &str, level: u8, sharpness: bool) -> ItemSpec {
     let (material, efficiency) = match level {
         1 => ("wooden", u32::from(tool == "axe")),
         2 => ("iron", if tool == "axe" { 1 } else { 2 }),
@@ -268,6 +274,8 @@ pub(super) fn tool_item(tool: &str, level: u8) -> ItemSpec {
     }
     if tool == "pickaxe" && level == 3 {
         stack = stack.enchant("minecraft:sharpness", 2);
+    } else if tool == "axe" && sharpness {
+        stack = stack.enchant("minecraft:sharpness", 1);
     }
     stack
 }

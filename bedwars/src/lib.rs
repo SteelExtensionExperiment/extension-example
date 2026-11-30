@@ -4,6 +4,7 @@
 mod config;
 mod economy;
 mod gameplay;
+mod glass;
 mod round;
 mod session;
 mod shop;
@@ -141,6 +142,9 @@ impl Game {
 }
 
 fn pre_init(mut hooks: Hooks<'_>) -> ApiResult<()> {
+    if let Err(error) = hooks.on_content(glass::register) {
+        return Err(ApiString::from(error)).into();
+    }
     gameplay::register(&mut hooks);
     special::register(&mut hooks);
     hooks.register_server_tick(tick);
@@ -197,10 +201,12 @@ fn advance(game: &'static Game, server: &Server<'_>, tick: u64) -> Result<(), St
     {
         running.insert(info.id);
         let result = game.session(server, info, tick).and_then(|session| {
-            if let Some(session) = session
-                && let Some(outcomes) = session.advance(server, tick)?
-            {
-                api(managed.finish(*server, info.id, outcomes.into_iter().collect()))?;
+            if let Some(session) = session {
+                let outcomes = session.advance(server, tick)?;
+                session.report_eliminations()?;
+                if let Some(outcomes) = outcomes {
+                    api(managed.finish(*server, info.id, outcomes.into_iter().collect()))?;
+                }
             }
             Ok(())
         });
@@ -222,7 +228,7 @@ fn advance(game: &'static Game, server: &Server<'_>, tick: u64) -> Result<(), St
             .collect::<Vec<_>>()
     };
     for session in closed {
-        session.clear_hud(server, &game.shop)?;
+        session.clear_hud(server, &game.shop);
     }
     Ok(())
 }

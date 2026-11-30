@@ -27,7 +27,7 @@ pub(super) struct Team {
     pub haste: u8,
     pub forge: u8,
     pub heal_pool: bool,
-    traps: VecDeque<Upgrade>,
+    traps: VecDeque<Trap>,
 }
 
 #[derive(Default)]
@@ -43,6 +43,11 @@ pub(super) enum Upgrade {
     Haste,
     Forge,
     HealPool,
+    BaseTrap(Trap),
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Trap {
     Blind,
     Counter,
     Alarm,
@@ -50,7 +55,15 @@ pub(super) enum Upgrade {
 }
 use Upgrade::*;
 pub(super) const UPGRADES: &[Upgrade] = &[
-    Sharpness, Protection, Haste, Forge, HealPool, Blind, Counter, Alarm, Fatigue,
+    Sharpness,
+    Protection,
+    Haste,
+    Forge,
+    HealPool,
+    BaseTrap(Trap::Blind),
+    BaseTrap(Trap::Counter),
+    BaseTrap(Trap::Alarm),
+    BaseTrap(Trap::Fatigue),
 ];
 impl Upgrade {
     pub fn display(self) -> (&'static str, &'static str) {
@@ -60,10 +73,10 @@ impl Upgrade {
             Haste => ("Eile", "golden_pickaxe"),
             Forge => ("Schmiede", "furnace"),
             HealPool => ("Heilbereich", "beacon"),
-            Blind => ("Blendfalle", "tripwire_hook"),
-            Counter => ("Gegenangriff", "feather"),
-            Alarm => ("Alarmfalle", "redstone_torch"),
-            Fatigue => ("Ermüdungsfalle", "iron_pickaxe"),
+            BaseTrap(Trap::Blind) => ("Blendfalle", "tripwire_hook"),
+            BaseTrap(Trap::Counter) => ("Gegenangriff", "feather"),
+            BaseTrap(Trap::Alarm) => ("Alarmfalle", "redstone_torch"),
+            BaseTrap(Trap::Fatigue) => ("Ermüdungsfalle", "iron_pickaxe"),
         }
     }
 
@@ -74,7 +87,7 @@ impl Upgrade {
             Haste => [2, 4].get(usize::from(team.haste)).copied(),
             Forge => [2, 4, 6, 8].get(usize::from(team.forge)).copied(),
             HealPool => (!team.heal_pool).then_some(1),
-            _ => [1, 2, 3].get(team.traps.len()).copied(),
+            BaseTrap(_) => [1, 2, 3].get(team.traps.len()).copied(),
         }
     }
 
@@ -101,7 +114,7 @@ impl Upgrade {
             Haste => team.haste += 1,
             Forge => team.forge += 1,
             HealPool => team.heal_pool = true,
-            trap => team.traps.push_back(trap),
+            BaseTrap(trap) => team.traps.push_back(trap),
         }
         Ok(matches!(self, Sharpness | Protection | Haste))
     }
@@ -190,7 +203,7 @@ impl ShopState {
                     server,
                     player,
                     slot,
-                    api(ItemStack::from_spec(tool_item(name, level)))?,
+                    api(ItemStack::from_spec(tool_item(name, level, team.sharpness)))?,
                 )?);
             }
         }
@@ -228,13 +241,15 @@ impl ShopState {
         for slot in 0..=40 {
             let expected = api(server.capture_slot(player, slot))?;
             let spec = expected.describe();
-            let (key, level) = if spec.item.as_str().ends_with("_sword") && team.sharpness {
-                ("minecraft:sharpness", 1)
-            } else if spec.data(BOUND) == Some("armor") && team.protection > 0 {
-                ("minecraft:protection", u32::from(team.protection))
-            } else {
-                continue;
-            };
+            let item_key = spec.item.as_str();
+            let (key, level) =
+                if team.sharpness && (item_key.ends_with("_sword") || item_key.ends_with("_axe")) {
+                    ("minecraft:sharpness", 1)
+                } else if spec.data(BOUND) == Some("armor") && team.protection > 0 {
+                    ("minecraft:protection", u32::from(team.protection))
+                } else {
+                    continue;
+                };
             if spec
                 .enchantments
                 .iter()
@@ -262,55 +277,62 @@ impl ShopState {
         add_haste(server, player, team.haste)
     }
 
-    pub fn enter_base(
-        &mut self,
-        server: &Server<'_>,
-        owner_team: usize,
-        visitor_team: usize,
-        visitor: PlayerId,
-        defenders: &[PlayerId],
-        _tick: u64,
-    ) -> Result<(), String> {
-        let Some(team) = self.teams.get_mut(&owner_team) else {
-            return Ok(());
-        };
-        if visitor_team == owner_team {
-            if team.heal_pool {
-                api(server.add_effect(visitor, Effect::new("minecraft:regeneration", 40, 1)))?;
-            }
-            return Ok(());
-        }
-        let Some(trap) = team.traps.pop_front() else {
-            return Ok(());
-        };
-        match trap {
-            Blind => {
-                for kind in ["minecraft:blindness", "minecraft:slowness"] {
-                    api(server.add_effect(visitor, Effect::new(kind, 5 * 20, 1)))?;
-                }
-            }
-            Counter => {
-                for &defender in defenders {
-                    api(server.add_effect(defender, Effect::new("minecraft:speed", 15 * 20, 1)))?;
-                }
-            }
-            Alarm => {
-                api(server.remove_effect(visitor, "minecraft:invisibility".into()))?;
-            }
-            Fatigue => {
-                api(
-                    server.add_effect(visitor, Effect::new("minecraft:mining_fatigue", 15 * 20, 1))
-                )?;
-            }
-            _ => return Err("Ungültiger Fallentyp".into()),
-        }
-        let message = format!("{} ausgelöst!", trap.display().0);
-        for &defender in defenders {
-            api(server.send_message(defender, message.as_str().into()))?;
-        }
-        Ok(())
+    pub fn has_heal_pool(&self, owner: usize) -> bool {
+        self.teams.get(&owner).is_some_and(|team| team.heal_pool)
+    }
+
+    pub fn take_trap(&mut self, owner: usize) -> Option<Trap> {
+        self.teams.get_mut(&owner)?.traps.pop_front()
     }
 }
+
+impl Trap {
+    pub fn trigger(
+        self,
+        server: &Server<'_>,
+        visitor: PlayerId,
+        attacking_color: &str,
+        defenders: impl IntoIterator<Item = (PlayerId, bool)>,
+    ) {
+        fn notify_error<T>(result: Result<T, String>) {
+            if let Err(message) = result {
+                steel_extension_api::log::warn(format!("Bedwars-Falle: {message}"));
+            }
+        }
+        match self {
+            Self::Blind => {
+                for kind in ["minecraft:blindness", "minecraft:slowness"] {
+                    notify_error(api(server.add_effect(visitor, Effect::new(kind, 5 * 20, 1))));
+                }
+            }
+            Self::Alarm => notify_error(api(
+                server.remove_effect(visitor, "minecraft:invisibility".into())
+            )),
+            Self::Fatigue => notify_error(api(
+                server.add_effect(visitor, Effect::new("minecraft:mining_fatigue", 15 * 20, 1))
+            )),
+            Self::Counter => {}
+        }
+
+        let message = if self == Self::Alarm {
+            match api(server.player_name(visitor)) {
+                Ok(name) => format!("Alarm! {name} von Team {attacking_color} ist in eurer Basis."),
+                Err(_) => format!("Alarm! Team {attacking_color} ist in eurer Basis."),
+            }
+        } else {
+            format!("{} ausgelöst!", BaseTrap(self).display().0)
+        };
+        for (defender, defending_home) in defenders {
+            notify_error(api(server.send_message(defender, message.as_str().into())));
+            if self == Self::Counter && defending_home {
+                notify_error(api(
+                    server.add_effect(defender, Effect::new("minecraft:speed", 15 * 20, 1))
+                ));
+            }
+        }
+    }
+}
+
 fn add_haste(server: &Server<'_>, player: PlayerId, level: u8) -> Result<(), String> {
     if level > 0 {
         api(server.add_effect(
@@ -324,6 +346,31 @@ fn add_haste(server: &Server<'_>, player: PlayerId, level: u8) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharpness_adds_to_the_axes_existing_mining_enchantment() {
+        use super::super::catalog::Product;
+
+        let gear = Gear {
+            axe: 2,
+            ..Gear::default()
+        };
+        let team = Team {
+            sharpness: true,
+            ..Team::default()
+        };
+        let axe = Product::Axe.offer(&gear, &team, "red").item;
+        let enchants = |key: &str| {
+            axe.enchantments
+                .iter()
+                .find(|e| e.key.as_str() == key)
+                .map(|e| e.level)
+        };
+
+        assert_eq!(enchants("minecraft:efficiency"), Some(2));
+        assert_eq!(enchants("minecraft:sharpness"), Some(1));
+    }
+
     #[test]
     fn permanent_tools_downgrade_one_tier_on_death_but_keep_the_first_purchase() {
         let uuid = Uuid::default();

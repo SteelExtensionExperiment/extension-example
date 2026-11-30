@@ -1,14 +1,11 @@
 mod blocks;
+mod interaction;
 
 use std::sync::Arc;
 
-use steel_extension_api::{
-    BlockPos, Hooks,
-    events::{EventPriority, InteractAction},
-    players::Uuid,
-};
+use steel_extension_api::{Hooks, PlayerId, Server, events::EventPriority};
 
-use crate::{GAME, api, lock, round::Round, session::Session};
+use crate::{GAME, api, lock, round::Life, session::Session};
 
 fn session(world: &str) -> Option<Arc<Session>> {
     GAME.get()?.world(world)
@@ -27,38 +24,24 @@ fn playable(world: &str, cancel: impl FnOnce()) -> Option<Arc<Session>> {
     session
 }
 
-fn participant(uuid: Uuid) -> Option<Arc<Session>> {
-    let sessions = lock(&GAME.get()?.sessions);
-    sessions
-        .values()
-        .find(|s| lock(&s.rules).players.contains_key(&uuid))
-        .map(Arc::clone)
+fn player_session(server: &Server<'_>, player: PlayerId) -> Option<Arc<Session>> {
+    let location = api(server.player_location(player)).ok()?;
+    session(location.world.as_str())
+}
+
+fn playing(server: &Server<'_>, player: PlayerId) -> bool {
+    player_session(server, player).is_some_and(|session| session.active_team(player).is_some())
 }
 
 pub fn register(hooks: &mut Hooks<'_>) {
     use EventPriority::{Highest, Monitor};
 
     blocks::register(hooks);
+    interaction::register(hooks);
 
-    hooks.on_interact_with(Highest, true, |event| {
-        if event.action() != InteractAction::RightClickBlock {
-            return;
-        }
-        let Some(session) = playable(event.world().key().as_str(), || event.set_cancelled(true))
-        else {
-            return;
-        };
-        let pos: Option<BlockPos> = event.pos().into();
-        if pos
-            .and_then(|p| Round::bed_at(session.arena, blocks::marker(p)))
-            .is_some()
-        {
-            event.set_cancelled(true);
-        }
-    });
     hooks.on_interact_entity_with(Highest, true, |event| {
         let player = event.player();
-        let Some(session) = participant(player.uuid()) else {
+        let Some(session) = player_session(&event.server(), player) else {
             return;
         };
         let Some(&upgrades) = session.merchants.get(&event.target().uuid) else {
@@ -118,14 +101,13 @@ pub fn register(hooks: &mut Hooks<'_>) {
     });
 
     hooks.on_drop_item_with(Highest, true, |event| {
-        if event.item().data("bedwars:bound").is_some()
-            && participant(event.player().uuid()).is_some()
+        if event.item().data("bedwars:bound").is_some() && playing(&event.server(), event.player())
         {
             event.set_cancelled(true);
         }
     });
     hooks.on_inventory_click_with(Highest, true, |event| {
-        if participant(event.player().uuid()).is_some() {
+        if playing(&event.server(), event.player()) {
             crate::shop::protect_click(event);
         }
     });
@@ -161,7 +143,11 @@ pub fn register(hooks: &mut Hooks<'_>) {
     });
     hooks.on_respawn(Monitor, |event| {
         let id = event.player().uuid();
-        if let Some(session) = participant(id) {
+        if let Some(session) = session(event.location().world.as_str())
+            && lock(&session.rules).players.get(&id).is_some_and(|member| {
+                matches!(member.life, Life::Respawning { .. } | Life::Eliminated)
+            })
+        {
             lock(&session.waiting).insert(id);
         }
     });
@@ -170,7 +156,7 @@ pub fn register(hooks: &mut Hooks<'_>) {
             game.shop.forget(event.player());
         }
         let id = event.player().uuid();
-        if let Some(session) = participant(id) {
+        if let Some(session) = player_session(&event.server(), event.player()) {
             lock(&session.rules).disconnect(id, event.server().current_tick());
             lock(&session.waiting).remove(&id);
         }

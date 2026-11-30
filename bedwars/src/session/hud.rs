@@ -10,8 +10,9 @@ impl Session {
     pub fn announce(&self, server: &Server<'_>, message: &str) {
         let ids = lock(&self.rules)
             .players
-            .keys()
-            .copied()
+            .iter()
+            .filter(|(_, member)| member.life != Life::Left)
+            .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in ids {
             let Some(player) = Option::from(server.player_by_uuid(id)) else {
@@ -23,19 +24,22 @@ impl Session {
         }
     }
 
-    pub fn clear_hud(&self, server: &Server<'_>, shop: &Shop) -> Result<(), String> {
+    pub fn clear_hud(&self, server: &Server<'_>, shop: &Shop) {
+        crate::special::clear_armor(self, server);
         let ids = lock(&self.rules)
             .players
-            .keys()
-            .copied()
+            .iter()
+            .filter(|(_, member)| member.life != Life::Left)
+            .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in ids {
             if let Some(player) = Option::from(server.player_by_uuid(id)) {
                 shop.forget(player);
-                api(server.clear_sidebar(player))?;
+                if let Err(error) = api(server.clear_sidebar(player)) {
+                    steel_extension_api::log::warn(format!("Bedwars-Anzeige für {id}: {error}"));
+                }
             }
         }
-        Ok(())
     }
 
     pub(super) fn hud(
@@ -51,7 +55,7 @@ impl Session {
                 let remaining = round
                     .players
                     .values()
-                    .filter(|p| p.team == index && p.life != Life::Eliminated)
+                    .filter(|p| p.team == index && p.life.survives())
                     .count();
                 let status = if round.teams[index].has_bed {
                     "Bett".to_owned()

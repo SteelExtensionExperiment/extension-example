@@ -5,13 +5,25 @@ use steel_extension_api::{
     stabby::{self, str::Str, vec::Vec as ApiVec},
 };
 
-pub const MANAGED_MATCHES: &str = "arena-manager:managed_matches/v1";
+pub const MANAGED_MATCHES: &str = "arena-manager:managed_matches/v2";
 
 #[stabby::stabby]
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerOutcome {
     pub uuid: Uuid,
     pub outcome: Outcome,
+}
+
+/// A mode released a participant who left its world. Their result still counts at match end.
+#[stabby::stabby]
+#[derive(Debug, Clone)]
+pub struct PlayerDeparted {
+    pub id: MatchId,
+    pub player: Uuid,
+}
+
+impl steel_extension_api::hooks::Action for PlayerDeparted {
+    const TAG: &'static str = "arena-manager:player_departed/v1";
 }
 
 #[stabby::stabby(checked)]
@@ -25,6 +37,8 @@ pub trait ManagedMatches: Send + Sync {
         game_type: Str<'_>,
         players: ApiVec<Uuid>,
     ) -> ApiResult<MatchId>;
+    /// Reports a final elimination. A player who leaves the arena also releases their queue seat.
+    extern "C" fn eliminate(&self, id: MatchId, player: Uuid, departed: bool) -> ApiResult<()>;
     /// Completes a running match, returning all online participants to the lobby.
     extern "C" fn finish<'a>(
         &self,

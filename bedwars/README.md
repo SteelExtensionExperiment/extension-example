@@ -4,16 +4,13 @@ Beschützt euer Bett, kauft Ausrüstung und zerstört die Betten der anderen Tea
 
 ## Server einrichten
 
-Baut Host und Extension-Pakete aus demselben Steel-Checkout. Im äußeren Checkout:
+Entpackt das fertige Paket in ein leeres Serververzeichnis und startet dort `./steel`. Es enthält den Server, fünf Extensions und Shorten. Die vier Queues sind geöffnet und verwenden eine vorbereitete flache Lobby. [Installation und eigene Lobby](server-data/INSTALL.md)
+
+Um das Paket selbst zu bauen, führt im äußeren Steel-Checkout diesen Befehl aus.
 
 ```sh
-cargo build --locked --release -p steel
 python3 extension-example/bedwars/tools/package-server.py steel-bedwars.zip
 ```
-
-Das Archiv enthält die Extensions, die Karte Shorten und ihre Konfiguration. Entpackt es im Arbeitsverzeichnis eines frischen Eventservers. Für einen bestehenden Server beschreibt die Installationsanleitung, welche Einstellungen ihr zusammenführen müsst. [Installation und Map-Konfiguration](server-data/INSTALL.md)
-
-Startet den Server, setzt als Administrator am gewünschten Rückkehrpunkt mit `/arena lobby set adventure` die Lobby und öffnet die Queues mit `/orchestrator open`.
 
 | Spiel | Befehl | Spieler auf Shorten |
 | --- | --- | --- |

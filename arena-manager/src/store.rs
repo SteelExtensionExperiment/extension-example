@@ -65,6 +65,9 @@ pub struct Spawn {
 pub struct Arena {
     /// Unique within the game type.
     pub name: String,
+    /// Optional world template for this arena when a mode requests a fresh world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     #[serde(default)]
     pub spawns: Vec<Spawn>,
 }
@@ -221,6 +224,7 @@ impl ArenaStore {
                 self.game_types.len() - 1
             });
         self.game_types[index].arenas.push(Arena {
+            template: None,
             name: arena.to_owned(),
             spawns: Vec::new(),
         });

@@ -4,7 +4,10 @@
 use arena_manager_api::{MatchesDyn as _, PlayerEntry, StartRequest};
 use steel_extension_api::{Server, log, players::Uuid, scheduler};
 
-use crate::host::{self, deliver, tell};
+use crate::{
+    host::{self, deliver, tell},
+    orchestrator::Pending,
+};
 
 /// Arena-manager rejects a request for capacity with this text (its spec D7). The contract has no
 /// typed cause, so the retry decision depends on this wording.
@@ -12,16 +15,15 @@ const CAPACITY_REJECTION: &str = "no capacity";
 
 /// Forms matches from every full queue and submits them in game type order.
 pub(crate) fn pump(server: &Server<'_>) {
-    let formed = match host::with(crate::orchestrator::Orchestrator::form_requests) {
-        Ok(formed) => formed,
-        Err(error) => {
-            log::error(error);
-            return;
+    if let Err(error) = host::with(|o| {
+        for formed in o.form_requests() {
+            o.hold(&formed.game_type, formed.players);
         }
-    };
-    for request in formed {
-        submit(server, &request.game_type, request.players);
+    }) {
+        log::error(error);
+        return;
     }
+    retry_pending(server);
 }
 
 /// Where a request ended up, decided after the state lock is released.
@@ -35,26 +37,91 @@ enum Outcome {
 
 /// Asks arena-manager for a match. `players` are out of every queue and match when this runs.
 pub(crate) fn submit(server: &Server<'_>, game_type: &str, players: Vec<Uuid>) {
-    submit_attempt(server, game_type, players, true);
+    if let Err(error) = host::with(|o| o.hold(game_type, players)) {
+        log::error(error);
+        return;
+    }
+    retry_pending(server);
 }
 
-fn submit_attempt(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, first: bool) {
-    let prepared = host::with(|orchestrator| {
-        if orchestrator.is_managed(game_type) {
+/// A newly formed roster also visits all older requests before it may reserve capacity.
+fn retry_pending(server: &Server<'_>) {
+    let Ok(ids) = host::with(|o| o.pending_ids()) else {
+        return;
+    };
+    let mut waiting = std::collections::BTreeSet::new();
+    for id in ids {
+        let Ok(Some(mut group)) = host::with(|o| o.take_pending(id)) else {
+            continue;
+        };
+        if !waiting.contains(&group.game_type) {
+            match attempt(server, &group) {
+                Some(Outcome::Wait(reason)) => {
+                    if !group.notified {
+                        for player in &group.players {
+                            tell(server, *player, reason);
+                        }
+                    }
+                    group.notified = true;
+                    waiting.insert(group.game_type.clone());
+                }
+                Some(Outcome::Started(match_id)) => {
+                    for &player in &group.players {
+                        tell(
+                            server,
+                            player,
+                            &format!("&amatch found for {}", group.game_type),
+                        );
+                    }
+                    if let Err(error) = host::with(|orchestrator| {
+                        orchestrator.begin_match(match_id, &group.game_type, group.players);
+                    }) {
+                        log::error(error);
+                    }
+                    continue;
+                }
+                Some(Outcome::Refused(message)) => {
+                    match host::with(|orchestrator| {
+                        orchestrator.refuse(&group.game_type, group.players, &message)
+                    }) {
+                        Ok(notices) => deliver(server, notices),
+                        Err(error) => log::error(error),
+                    }
+                    continue;
+                }
+                None => continue,
+            }
+        }
+        if let Err(error) = host::with(|o| o.retry_later(id, group)) {
+            log::error(error);
+        }
+    }
+}
+
+pub(crate) fn install_retry(interval: u32) {
+    let period = u64::from(interval);
+    scheduler::run_repeating(period, period, retry_pending);
+}
+
+fn attempt(server: &Server<'_>, group: &Pending) -> Option<Outcome> {
+    let game_type = group.game_type.as_str();
+    let players = &group.players;
+    let prepared = host::with(|o| {
+        if o.is_managed(game_type) {
             Ok(None)
         } else {
-            orchestrator.prepare_request(game_type, &players).map(Some)
+            o.prepare_request(game_type, players).map(Some)
         }
     });
     let entries = match prepared {
         Ok(Ok(entries)) => entries,
         Ok(Err(notices)) => {
             deliver(server, notices);
-            return;
+            return None;
         }
         Err(error) => {
             log::error(error);
-            return;
+            return None;
         }
     };
     let answer = match entries {
@@ -88,51 +155,5 @@ fn submit_attempt(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, firs
             }
         }),
     };
-    settle(server, game_type, players, outcome, first);
-}
-
-fn settle(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, outcome: Outcome, first: bool) {
-    match outcome {
-        Outcome::Started(id) => {
-            let announced = players.clone();
-            let _ = host::with(|orchestrator| orchestrator.begin_match(id, game_type, players));
-            for player in announced {
-                tell(server, player, &format!("&amatch found for {game_type}"));
-            }
-        }
-        Outcome::Wait(reason) => {
-            hold_and_retry(server, game_type, players, first.then_some(reason))
-        }
-        Outcome::Refused(message) => {
-            let notices =
-                host::with(|orchestrator| orchestrator.refuse(game_type, players, &message));
-            match notices {
-                Ok(notices) => deliver(server, notices),
-                Err(error) => log::error(error),
-            }
-        }
-    }
-}
-
-fn hold_and_retry(server: &Server<'_>, game_type: &str, players: Vec<Uuid>, reason: Option<&str>) {
-    if let Some(reason) = reason {
-        for &player in &players {
-            tell(server, player, reason);
-        }
-    }
-    let held = host::with(|orchestrator| {
-        let interval = u64::from(orchestrator.config.retry_interval_ticks);
-        (orchestrator.hold(game_type, players), interval)
-    });
-    let Ok((id, interval)) = held else {
-        return;
-    };
-    scheduler::run_later(interval, move |server| retry(server, id));
-}
-
-fn retry(server: &Server<'_>, id: u64) {
-    let Ok(Some(held)) = host::with(|orchestrator| orchestrator.take_pending(id)) else {
-        return;
-    };
-    submit_attempt(server, &held.game_type, held.players, false);
+    Some(outcome)
 }

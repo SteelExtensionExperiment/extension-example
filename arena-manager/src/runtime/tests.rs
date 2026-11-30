@@ -113,6 +113,38 @@ fn running_match(
 }
 
 #[test]
+fn a_managed_arena_clones_its_own_template() {
+    let mut store = store();
+    let entry = &mut store.game_types[0];
+    let mut alternate = entry.arenas[0].clone();
+    alternate.name = "b".into();
+    alternate.template = Some("second_map".into());
+    entry.arenas.push(alternate);
+    let host = host();
+    host.add_template("second_map", TemplateState::Ready);
+    let mut runtime = TestRuntime::default();
+    runtime.register_game(GAME).unwrap();
+    let config = config(2);
+    let context = ctx(&store, &config);
+    for players in [[1, 2], [3, 4]] {
+        let mut req = request(&host, &players);
+        req.managed = true;
+        runtime.start_match(&host, &context, &req).unwrap();
+    }
+    let calls = host.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "clone_world(duel_map,arena0:map)")
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "clone_world(second_map,arena1:map)")
+    );
+}
+
+#[test]
 fn full_match_returns_players_and_reports_one_result() {
     let (store, config, host) = (store(), config(1), host());
     let mut runtime = TestRuntime::default();
@@ -304,6 +336,11 @@ fn managed_match_keeps_its_roster_until_the_controller_settles_it() {
     runtime.tick(&host, &ctx, vec![]);
     runtime.tick(&host, &ctx, vec![Incoming::Death(1), Incoming::Quit(2)]);
     assert_eq!(runtime.infos()[0].state, MatchState::Running);
+    let removed = req.players[1].0;
+    assert!(!runtime.eliminate(id, removed, false).unwrap());
+    assert!(!runtime.infos()[0].players[1].alive);
+    assert!(runtime.eliminate(id, removed, true).unwrap());
+    assert!(!runtime.eliminate(id, removed, true).unwrap());
     let outcomes: Vec<_> = req
         .players
         .iter()

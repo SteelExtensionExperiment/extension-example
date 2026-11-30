@@ -13,9 +13,19 @@ const RESPAWN_PROTECTION: u64 = 4 * TICKS_PER_SECOND;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Life {
     Playing,
-    Respawning { ready_at: u64 },
+    Respawning {
+        ready_at: u64,
+    },
     Disconnected,
     Eliminated,
+    /// A connected player selected another world and released their match seat.
+    Left,
+}
+
+impl Life {
+    pub fn survives(self) -> bool {
+        !matches!(self, Self::Eliminated | Self::Left)
+    }
 }
 
 #[derive(Default)]
@@ -41,6 +51,7 @@ pub struct Round {
     pub players: BTreeMap<Uuid, Member>,
     pub teams: Vec<Team>,
     pub placed: BTreeSet<Marker>,
+    previous_contenders: BTreeSet<usize>,
 }
 
 impl Round {
@@ -74,6 +85,7 @@ impl Round {
                 })
                 .collect(),
             placed: BTreeSet::new(),
+            previous_contenders: (0..team_count).collect(),
         })
     }
 
@@ -147,9 +159,29 @@ impl Round {
 
         member.life = Life::Disconnected;
         if self.players.values().all(|other| {
-            other.team != team || other.life == Life::Disconnected || other.life == Life::Eliminated
+            other.team != team || other.life == Life::Disconnected || !other.life.survives()
         }) {
             self.teams[team].vacant_until = Some(tick + EMPTY_TEAM_TIMEOUT);
+        }
+    }
+
+    pub fn leave_world(&mut self, id: Uuid, tick: u64) {
+        let Some(member) = self.players.get_mut(&id) else {
+            return;
+        };
+        let team = member.team;
+        member.life = Life::Left;
+        let mut teammates = self
+            .players
+            .values()
+            .filter(|other| other.team == team && other.life.survives())
+            .peekable();
+        if teammates.peek().is_none() {
+            self.teams[team].vacant_until = Some(tick);
+        } else if teammates.all(|member| member.life == Life::Disconnected) {
+            self.teams[team]
+                .vacant_until
+                .get_or_insert(tick + EMPTY_TEAM_TIMEOUT);
         }
     }
 
@@ -189,25 +221,34 @@ impl Round {
             .collect()
     }
 
-    pub fn results(&self, time_up: bool) -> Option<Vec<PlayerOutcome>> {
+    pub fn results(&mut self, time_up: bool) -> Option<Vec<PlayerOutcome>> {
         let survivors: BTreeSet<_> = self
             .players
             .values()
-            .filter(|p| p.life != Life::Eliminated)
+            .filter(|p| p.life.survives())
             .map(|p| p.team)
             .collect();
         if survivors.len() > 1 && !time_up {
+            self.previous_contenders = survivors;
             return None;
         }
+        // If the last teams fall in one tick, only the teams competing at its start tie.
+        let eligible = if survivors.is_empty() {
+            &self.previous_contenders
+        } else {
+            &survivors
+        };
 
         Some(
             self.players
                 .iter()
                 .map(|(&uuid, member)| {
-                    let outcome = match survivors.len() {
-                        1 if survivors.contains(&member.team) => Outcome::Won,
-                        1 => Outcome::Lost,
-                        _ => Outcome::Draw,
+                    let outcome = if member.life == Life::Left || !eligible.contains(&member.team) {
+                        Outcome::Lost
+                    } else if survivors.len() == 1 {
+                        Outcome::Won
+                    } else {
+                        Outcome::Draw
                     };
                     PlayerOutcome { uuid, outcome }
                 })
@@ -264,6 +305,47 @@ mod tests {
         round.break_bed(ids[2], 0);
         assert!(!round.rejoin(ids[1], 200));
         assert!(round.respawn(ids[0], 150 + RESPAWN_DELAY));
+    }
+
+    #[test]
+    fn a_world_departure_forfeits_and_draws_only_include_surviving_teams() {
+        let ids = players();
+        let mut round = Round::new(&ids, 4, 1).unwrap();
+        round.leave_world(ids[0], 100);
+        round.disconnect(ids[1], 100);
+        assert!(!round.rejoin(ids[0], 101));
+        assert!(round.rejoin(ids[1], 101));
+        round.remove_bed(2);
+        round.death(ids[2], None, 102);
+        let results = round.results(true).unwrap();
+        let score = |id| results.iter().find(|p| p.uuid == id).unwrap().outcome;
+        assert_eq!(
+            (score(ids[0]), score(ids[1]), score(ids[2]), score(ids[3])),
+            (Outcome::Lost, Outcome::Draw, Outcome::Lost, Outcome::Draw)
+        );
+    }
+
+    #[test]
+    fn a_simultaneous_last_elimination_does_not_restore_a_previously_lost_team() {
+        let ids = players();
+        let mut round = Round::new(&ids, 4, 1).unwrap();
+        for team in 0..4 {
+            round.remove_bed(team);
+        }
+        round.death(ids[0], None, 1);
+        assert!(round.results(false).is_none());
+        for &player in &ids[1..] {
+            round.death(player, None, 2);
+        }
+        let scores = round.results(false).unwrap();
+        assert_eq!(
+            scores.iter().find(|p| p.uuid == ids[0]).unwrap().outcome,
+            Outcome::Lost
+        );
+        assert_eq!(
+            scores.iter().filter(|p| p.outcome == Outcome::Draw).count(),
+            3
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! players who are affected without having typed anything, so the host glue can send them after
 //! every lock is released.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use arena_manager_api::MatchId;
 use steel_extension_api::{inventory_snapshot::InventorySnapshot, players::Uuid};
@@ -51,6 +51,7 @@ struct MatchRef {
 /// A request that arena-manager rejected for capacity. Its players are in neither a queue nor a
 /// match until a retry succeeds.
 pub(crate) struct Pending {
+    pub notified: bool,
     pub game_type: String,
     pub players: Vec<Uuid>,
 }
@@ -61,7 +62,7 @@ pub(crate) struct Orchestrator {
     pub access: Access,
     queues: Queues<Uuid>,
     matches: HashMap<MatchId, MatchRef>,
-    pending: HashMap<u64, Pending>,
+    pending: BTreeMap<u64, Pending>,
     next_pending: u64,
 }
 
@@ -74,7 +75,7 @@ impl Orchestrator {
             access,
             queues: Queues::default(),
             matches: HashMap::new(),
-            pending: HashMap::new(),
+            pending: BTreeMap::new(),
             next_pending: 0,
         }
     }
@@ -88,9 +89,11 @@ impl Orchestrator {
 
     // --- players -----------------------------------------------------------------------
 
-    /// Queues the player. Forming a match from a full queue waits until `start_match` can carry
-    /// a kit per player (host spec 007), so a full queue is not consumed yet.
-    pub(crate) fn join(&mut self, player: Uuid, game_type: &str) -> Result<String, JoinRefusal> {
+    pub(crate) fn join(
+        &mut self,
+        player: Uuid,
+        game_type: &str,
+    ) -> Result<(String, Vec<Notice>), JoinRefusal> {
         let chosen = self
             .store
             .choices
@@ -102,7 +105,20 @@ impl Orchestrator {
                 || kits::resolve(&found.kits, chosen).is_some(),
         });
         self.access
-            .check_join(self.in_match(player), game_type, game)?;
+            .check_join(self.match_of(player).is_some(), game_type, game)?;
+        let pending_game = self
+            .pending
+            .values()
+            .find(|p| p.players.contains(&player))
+            .map(|p| p.game_type.as_str());
+        if pending_game == Some(game_type) {
+            return Err(JoinRefusal::AlreadyQueued(game_type.to_owned()));
+        }
+        let (previous, notices) = if pending_game.is_some() {
+            self.leave(player)
+        } else {
+            (None, Vec::new())
+        };
         let needed = self
             .store
             .game_type(game_type)
@@ -113,24 +129,81 @@ impl Orchestrator {
                 position,
                 moved_from,
             } => {
-                let moved = moved_from.map_or_else(String::new, |from| format!(" (left {from})"));
-                Ok(format!(
-                    "queued for {game_type} at position {position}, {needed} players needed{moved}"
+                let position = position
+                    + self
+                        .pending
+                        .values()
+                        .filter(|p| p.game_type == game_type)
+                        .map(|p| p.players.len())
+                        .sum::<usize>();
+                let moved = moved_from
+                    .or(previous)
+                    .map_or_else(String::new, |from| format!(" (left {from})"));
+                Ok((
+                    format!(
+                        "queued for {game_type} at position {position}, {needed} players needed{moved}"
+                    ),
+                    notices,
                 ))
             }
         }
     }
 
     /// Removes the player from their queue; the game type they left.
-    pub(crate) fn leave(&mut self, player: Uuid) -> Option<String> {
-        self.queues.leave(player)
+    pub(crate) fn leave(&mut self, player: Uuid) -> (Option<String>, Vec<Notice>) {
+        if let Some(game) = self.queues.leave(player) {
+            return (Some(game), Vec::new());
+        }
+        let Some(id) = self
+            .pending
+            .iter()
+            .find(|(_, group)| group.players.contains(&player))
+            .map(|(id, _)| *id)
+        else {
+            return (None, Vec::new());
+        };
+        let Some(mut group) = self.pending.remove(&id) else {
+            return (None, Vec::new());
+        };
+        group.players.retain(|member| *member != player);
+        self.queues.push_front(&group.game_type, &group.players);
+        (
+            Some(group.game_type),
+            notices(
+                group.players,
+                "a player left before the match started, you are back in the queue",
+            ),
+        )
+    }
+
+    fn clear_waiting(&mut self, game: Option<&str>) -> Vec<Uuid> {
+        let mut cleared: Vec<_> = self
+            .pending
+            .extract_if(.., |_, group| {
+                game.is_none_or(|name| group.game_type == name)
+            })
+            .flat_map(|(_, group)| group.players)
+            .collect();
+        cleared.extend(match game {
+            Some(name) => self.queues.clear_game_type(name),
+            None => self.queues.clear_all(),
+        });
+        cleared
+    }
+
+    fn queued(&self, game: &str) -> impl Iterator<Item = Uuid> {
+        self.pending
+            .values()
+            .filter(move |group| group.game_type == game)
+            .flat_map(|group| group.players.iter().copied())
+            .chain(self.queues.queue(game))
     }
 
     /// The player disconnected: they leave their queue and are not re-queued if a match fails.
     /// A request waiting for capacity that holds them is dropped as a whole and the others go
     /// back to the front of the queue.
     pub(crate) fn quit(&mut self, player: Uuid) -> Vec<Notice> {
-        self.queues.leave(player);
+        let (_, notices) = self.leave(player);
         for running in self.matches.values_mut() {
             if self.config.managed_game_types.contains(&running.game_type) {
                 if running.players.contains(&player) && !running.disconnected.contains(&player) {
@@ -140,23 +213,7 @@ impl Orchestrator {
                 running.players.retain(|member| *member != player);
             }
         }
-        let Some(id) = self
-            .pending
-            .iter()
-            .find(|(_, held)| held.players.contains(&player))
-            .map(|(id, _)| *id)
-        else {
-            return Vec::new();
-        };
-        let Some(mut held) = self.pending.remove(&id) else {
-            return Vec::new();
-        };
-        held.players.retain(|member| *member != player);
-        self.queues.push_front(&held.game_type, &held.players);
-        notices(
-            held.players,
-            "a player left before the match started, you are back in the queue",
-        )
+        notices
     }
 
     pub(crate) fn joined_server(&mut self, player: Uuid) {
@@ -216,10 +273,20 @@ impl Orchestrator {
         if let Some((id, game_type)) = self.match_of(player) {
             return vec![format!("you are in match #{id} of {game_type}")];
         }
-        if self.in_match(player) {
-            return vec!["your match is being prepared".to_owned()];
+        if let Some(group) = self.pending.values().find(|p| p.players.contains(&player)) {
+            return vec![format!(
+                "queued for {}: your group is waiting for admission",
+                group.game_type
+            )];
         }
         if let Some((game_type, position)) = self.queues.position(player) {
+            let position = position
+                + self
+                    .pending
+                    .values()
+                    .filter(|p| p.game_type == game_type)
+                    .map(|p| p.players.len())
+                    .sum::<usize>();
             let needed = self
                 .store
                 .game_type(game_type)
@@ -243,12 +310,18 @@ impl Orchestrator {
                     format!(
                         "{}: {} queued, {} players needed",
                         found.name,
-                        self.queues.queue(&found.name).count(),
+                        self.queued(&found.name).count(),
                         found.players
                     )
                 }),
         );
         lines
+    }
+
+    pub(crate) fn depart(&mut self, id: MatchId, player: Uuid) {
+        if let Some(record) = self.matches.get_mut(&id) {
+            record.players.retain(|p| *p != player);
+        }
     }
 
     /// A finished match frees its players.
@@ -262,6 +335,17 @@ impl Orchestrator {
             return Vec::new();
         };
         failed.players.retain(|p| !failed.disconnected.contains(p));
+        if !self.access.is_open()
+            || !self
+                .store
+                .game_type(&failed.game_type)
+                .is_some_and(|game| game.enabled)
+        {
+            return notices(
+                failed.players,
+                &format!("the match failed ({message}); queueing is closed"),
+            );
+        }
         self.queues.push_front(&failed.game_type, &failed.players);
         notices(
             failed.players,
@@ -277,13 +361,15 @@ impl Orchestrator {
         &mut self,
         player: Uuid,
         pos: &SignPos,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<(String, Vec<Notice>), String>> {
         let kind = self.store.signs.at(pos)?.kind.clone();
         let result = match kind {
             SignKind::Queue { game_type } => self
                 .join(player, &game_type)
                 .map_err(|refusal| refusal.to_string()),
-            SignKind::Kit { game_type, kit } => self.choose_kit(player, &game_type, &kit),
+            SignKind::Kit { game_type, kit } => self
+                .choose_kit(player, &game_type, &kit)
+                .map(|text| (text, Vec::new())),
         };
         Some(result)
     }
@@ -366,6 +452,12 @@ impl Orchestrator {
         Self::check_players(name, players)?;
         self.game_type_mut(name)?.players = players;
         saved(self.store.save_game_types())?;
+        let released = self
+            .pending
+            .extract_if(.., |_, group| group.game_type == name)
+            .flat_map(|(_, group)| group.players)
+            .collect::<Vec<_>>();
+        self.queues.push_front(name, &released);
         Ok(format!("{name} now needs {players} players"))
     }
 
@@ -376,12 +468,12 @@ impl Orchestrator {
         enabled: bool,
     ) -> Result<(String, Vec<Notice>), String> {
         self.game_type_mut(name)?.enabled = enabled;
-        saved(self.store.save_game_types())?;
         let cleared = if enabled {
             Vec::new()
         } else {
-            self.queues.clear_game_type(name)
+            self.clear_waiting(Some(name))
         };
+        saved(self.store.save_game_types())?;
         let notice = notices(
             cleared,
             &format!("game type {name} was disabled, you left its queue"),
@@ -403,11 +495,12 @@ impl Orchestrator {
         self.store
             .choices
             .retain(|(_, game_type), _| game_type != name);
+        let cleared = self.clear_waiting(Some(name));
         saved(self.store.save_game_types())?;
         saved(self.store.save_signs())?;
         saved(self.store.save_choices())?;
         let notice = notices(
-            self.queues.clear_game_type(name),
+            cleared,
             &format!("game type {name} was removed, you left its queue"),
         );
         Ok((format!("removed game type {name}"), notice))
@@ -509,6 +602,7 @@ impl Orchestrator {
         self.pending.insert(
             self.next_pending,
             Pending {
+                notified: false,
                 game_type: game_type.to_owned(),
                 players,
             },
@@ -529,6 +623,14 @@ impl Orchestrator {
             players,
             &format!("the match could not start ({message}), you are back in the queue"),
         )
+    }
+
+    pub(crate) fn pending_ids(&self) -> Vec<u64> {
+        self.pending.keys().copied().collect()
+    }
+
+    pub(crate) fn retry_later(&mut self, id: u64, group: Pending) {
+        self.pending.insert(id, group);
     }
 
     /// Takes a held request for its retry; `None` when it was dropped meanwhile.
@@ -600,7 +702,7 @@ impl Orchestrator {
                     found.players,
                     if found.enabled { "enabled" } else { "disabled" },
                     found.kits.len(),
-                    self.queues.queue(&found.name).count()
+                    self.queued(&found.name).count()
                 )
             })
             .collect()
@@ -639,25 +741,26 @@ impl Orchestrator {
     pub(crate) fn close(&mut self) -> Result<(String, Vec<Notice>), String> {
         self.access.close();
         self.store.open = false;
-        saved(self.store.save_state())?;
         let cleared = notices(
-            self.queues.clear_all(),
+            self.clear_waiting(None),
             "queueing was closed, you left the queue",
         );
+        saved(self.store.save_state())?;
         Ok(("queueing is closed".to_owned(), cleared))
     }
 
     /// Closes a timed session that ran out; `None` when it did not.
-    pub(crate) fn expire(&mut self, now: u64) -> Option<Vec<Notice>> {
+    pub(crate) fn expire(&mut self, now: u64) -> Result<Option<Vec<Notice>>, String> {
         if !self.access.expire(now) {
-            return None;
+            return Ok(None);
         }
         self.store.open = false;
         let cleared = notices(
-            self.queues.clear_all(),
+            self.clear_waiting(None),
             "the session ended, you left the queue",
         );
-        Some(cleared)
+        saved(self.store.save_state())?;
+        Ok(Some(cleared))
     }
 
     pub(crate) fn status_lines(&self, now: u64) -> Vec<String> {
@@ -680,7 +783,7 @@ impl Orchestrator {
             .game_types
             .iter()
             .map(|found| {
-                let names: Vec<String> = self.queues.queue(&found.name).map(&name_of).collect();
+                let names: Vec<String> = self.queued(&found.name).map(&name_of).collect();
                 format!(
                     "{}: {}",
                     found.name,
@@ -775,9 +878,11 @@ mod tests {
         let (_, closes_at) = o.open(0, Some(1)).unwrap();
         o.choose_kit(ALICE, "skywars", "knight").unwrap();
         o.join(ALICE, "skywars").unwrap();
-        assert!(o.expire(closes_at.unwrap() - 1).is_none());
+        assert!(o.expire(closes_at.unwrap() - 1).unwrap().is_none());
         assert_eq!(
-            o.expire(closes_at.unwrap()).map(|notices| notices.len()),
+            o.expire(closes_at.unwrap())
+                .unwrap()
+                .map(|notices| notices.len()),
             Some(1)
         );
         assert!(!o.store.open);
@@ -978,7 +1083,11 @@ mod tests {
     fn a_quit_during_the_capacity_wait_drops_the_request_and_requeues_the_others() {
         let mut o = orchestrator("pending");
         let id = o.hold("skywars", vec![ALICE, BOB]);
-        assert_eq!(o.join(ALICE, "skywars"), Err(JoinRefusal::InMatch));
+        o.config.managed_game_types.push("skywars".into());
+        assert_eq!(
+            o.join(ALICE, "skywars"),
+            Err(JoinRefusal::AlreadyQueued("skywars".into()))
+        );
         let notices = o.quit(BOB);
         assert_eq!(
             notices.iter().map(|notice| notice.to).collect::<Vec<_>>(),
@@ -986,6 +1095,38 @@ mod tests {
         );
         assert!(o.take_pending(id).is_none());
         assert!(o.queue_status(ALICE)[0].contains("queued for skywars"));
+    }
+
+    #[test]
+    fn capacity_waiters_keep_their_order_and_are_released_by_queue_controls() {
+        let mut o = orchestrator("wait-controls");
+        let bob = Uuid { bytes: [9; 16] };
+        let first = o.hold("skywars", vec![ALICE, BOB]);
+        let second = o.hold("skywars", vec![bob]);
+        let held = o.take_pending(first).unwrap();
+        o.retry_later(first, held);
+        assert_eq!(o.pending_ids(), [first, second]);
+        let (left, notices) = o.leave(ALICE);
+        assert_eq!(left.as_deref(), Some("skywars"));
+        assert_eq!(notices.iter().map(|n| n.to).collect::<Vec<_>>(), [BOB]);
+        assert_eq!(o.pending_ids(), [second]);
+        let (_, disabled) = o.set_enabled("skywars", false).unwrap();
+        assert_eq!(
+            disabled.iter().map(|n| n.to).collect::<Vec<_>>(),
+            [bob, BOB]
+        );
+        assert_eq!(o.pending_ids(), []);
+        o.set_enabled("skywars", true).unwrap();
+        o.hold("skywars", vec![ALICE, BOB]);
+        assert_eq!(o.close().unwrap().1.len(), 2);
+        assert_eq!(o.pending_ids(), []);
+        let end = o.open(0, Some(1)).unwrap().1.unwrap();
+        o.hold("skywars", vec![ALICE, BOB]);
+        assert_eq!(o.expire(end).unwrap().unwrap().len(), 2);
+        assert_eq!(o.pending_ids(), []);
+        o.hold("skywars", vec![ALICE, BOB]);
+        assert_eq!(o.remove_game_type("skywars").unwrap().1.len(), 2);
+        assert_eq!(o.pending_ids(), []);
     }
 
     #[test]
