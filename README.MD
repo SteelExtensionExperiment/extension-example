@@ -5,12 +5,14 @@ independent: loading wool shearing does not also enable Game of Life or install
 a terrain generator. The ports of Bukkit plugins (Vault, Essentials, WorldEdit,
 WorldGuard) and the OP Prison extensions do depend on each other through small
 service contract crates (`vault-api`, `worldedit-api`, `prison-api`), declared
-with `depends`/`soft_depends` so Steel loads them in order. Spleef uses the
-`minigame-api` contract and the Minigame extension for its room lifecycle.
+with `depends`/`soft_depends` so Steel loads them in order. Spleef and PvP's
+Arena Manager use the `minigame-api` contract and the Minigame extension for
+player transfers and temporary domain retirement.
 
 | Example | What it does | Instructions |
 | --- | --- | --- |
 | Wool shearing | Replace wool interaction while delegating other block behavior. | [Build and use](wool-shearing/README.md) |
+| Food Rules | Toggle player food exhaustion per world with a game rule. | [Build and use](food-rules/README.md) |
 | Lucky block | Register a yellow question-mark item and full block for vanilla clients; survival breaking opens random item rewards or block traps. | [Build and use](lucky-block/README.md) |
 | Creatures | Throw textured balls, capture native mobs, deploy nonlethal battles, and publish a party scoreboard. | [Build and use](creatures/README.md) |
 | Magic | Cast nine wand spells with shared mana data, temporary terrain, protection and a colored scoreboard mana meter. | [Build and use](magic/README.md) |

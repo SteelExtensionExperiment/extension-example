@@ -318,7 +318,11 @@ pub fn register(commands: &mut Commands<'_>) -> Result<(), String> {
                 let game_type = ctx.string("gametype")?;
                 let template = ctx.string("template")?;
                 let server = ctx.server();
-                let known = LiveHost { server: &server }.templates()?;
+                let host = LiveHost {
+                    server: &server,
+                    lifecycle: ArenaManager::get()?.lifecycle,
+                };
+                let known = host.templates()?;
                 if !known.iter().any(|info| info.name == template) {
                     return Err(format!("unknown template {template}"));
                 }

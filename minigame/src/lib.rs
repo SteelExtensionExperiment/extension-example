@@ -1,10 +1,12 @@
 //! Shared room management for minigame extensions.
 #![recursion_limit = "256"]
 
+mod lifecycle;
 mod room;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use minigame_api::lifecycle::{DynLifecycle, LIFECYCLE};
 use minigame_api::{DynRoom, DynRooms, ROOMS, RoomDefinition, Rooms};
 use steel_extension_api::{
     ApiResult, ExtensionContext, Hooks, services,
@@ -41,7 +43,9 @@ fn pre_init(_hooks: Hooks<'_>) -> Result<(), String> {
 
 fn init(context: ExtensionContext<'_>) -> Result<(), String> {
     let provider: DynRooms = ApiBox::new(RoomProvider(AtomicU64::new(0))).into();
-    services::register(&context, ROOMS, 0, provider)
+    services::register(&context, ROOMS, 0, provider)?;
+    let lifecycle: DynLifecycle = ApiBox::new(lifecycle::LifecycleService).into();
+    services::register(&context, LIFECYCLE, 0, lifecycle)
 }
 
 steel_extension_api::export_extension!("minigame", pre_init, init);

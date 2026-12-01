@@ -1,7 +1,9 @@
 //! The server calls arena-manager makes, behind one trait so the tick logic runs without a host.
 //!
-//! [`LiveHost`] forwards to `Server` and the `world-cloner` service. The test fake lives in
-//! [`fake`].
+//! [`LiveHost`] forwards to `Server` and the Minigame and World Cloner services.
+use minigame_api::lifecycle::{
+    Destination, DynLifecycle, LifecycleDyn, Transfer, TransferProgress,
+};
 use steel_extension_api::{
     GameMode, Operation, OperationState, PlayerId, Server, TemplateState,
     events::Location,
@@ -38,7 +40,11 @@ pub trait Host {
     /// Clones `template` as `key` into a new temporary domain named by the key's namespace.
     fn clone_world(&self, template: &str, key: &str) -> Result<Self::Operation, String>;
     fn remove_world(&self, key: &str) -> Result<Self::Operation, String>;
-    fn destroy_temporary_domain(&self, domain: &str) -> Result<Self::Operation, String>;
+    fn retire_domain(
+        &self,
+        domain: &str,
+        pending: &mut Option<Self::Operation>,
+    ) -> Result<bool, String>;
     /// Reads an operation. A completed status consumes the result: read it once.
     fn operation_status(&self, operation: Self::Operation) -> Result<OperationStatus, String>;
 
@@ -49,8 +55,13 @@ pub trait Host {
     fn player_ready(&self, player: Self::Player) -> bool;
     /// Key of the world the player is in.
     fn player_world(&self, player: Self::Player) -> Result<String, String>;
-    fn switch_domain(&self, player: Self::Player, domain: &str) -> Result<(), String>;
-    fn select_world(&self, player: Self::Player, key: &str) -> Result<(), String>;
+    fn transfer(
+        &self,
+        player: Self::Player,
+        transfer: &mut Transfer,
+        destination: Destination<'_>,
+        current_world: Option<&str>,
+    ) -> Result<TransferProgress, String>;
     fn teleport_to(&self, player: Self::Player, destination: &Location) -> Result<(), String>;
     /// Applies the kit's inventory and game mode.
     fn restore_inventory(
@@ -72,6 +83,7 @@ macro_rules! api {
 /// [`Host`] backed by the running server and the `world-cloner` service.
 pub struct LiveHost<'a, 'b> {
     pub server: &'a Server<'b>,
+    pub lifecycle: &'static DynLifecycle,
 }
 
 impl Host for LiveHost<'_, '_> {
@@ -110,8 +122,14 @@ impl Host for LiveHost<'_, '_> {
         api!(world_cloner_api::cloner()?.remove_world(*self.server, Str::new(key)))
     }
 
-    fn destroy_temporary_domain(&self, domain: &str) -> Result<Operation, String> {
-        api!(self.server.destroy_temporary_domain(Str::new(domain)))
+    fn retire_domain(&self, domain: &str, pending: &mut Option<Operation>) -> Result<bool, String> {
+        let mut operation = (*pending).into();
+        let result = api!(
+            self.lifecycle
+                .retire_domain(self.server, domain.into(), &mut operation)
+        );
+        *pending = operation.into();
+        result
     }
 
     fn operation_status(&self, operation: Operation) -> Result<OperationStatus, String> {
@@ -143,12 +161,20 @@ impl Host for LiveHost<'_, '_> {
         api!(self.server.player_location(player)).map(|location| location.world.to_string())
     }
 
-    fn switch_domain(&self, player: Self::Player, domain: &str) -> Result<(), String> {
-        api!(self.server.switch_domain(player, Str::new(domain)))
-    }
-
-    fn select_world(&self, player: Self::Player, key: &str) -> Result<(), String> {
-        api!(self.server.select_world(player, Str::new(key)))
+    fn transfer(
+        &self,
+        player: PlayerId,
+        transfer: &mut Transfer,
+        destination: Destination<'_>,
+        current_world: Option<&str>,
+    ) -> Result<TransferProgress, String> {
+        api!(self.lifecycle.transfer(
+            self.server,
+            player,
+            transfer,
+            destination,
+            current_world.map(Str::new).into(),
+        ))
     }
 
     fn teleport_to(&self, player: Self::Player, destination: &Location) -> Result<(), String> {
@@ -172,20 +198,15 @@ impl Host for LiveHost<'_, '_> {
     }
 }
 
-/// Namespace (domain) of a world key `domain:world`.
-pub fn domain_of(world_key: &str) -> &str {
-    world_key
-        .split_once(':')
-        .map_or(world_key, |(domain, _)| domain)
-}
-
 #[cfg(test)]
 pub mod fake {
     //! Scriptable [`Host`] for unit tests. Calls are recorded as `name(args)` strings.
     use super::{Host, OperationStatus, TemplateInfo};
+    use minigame_api::lifecycle::{Destination, Transfer, TransferProgress, advance_retirement};
     use std::{
         cell::RefCell,
         collections::{HashMap, HashSet},
+        task::Poll,
     };
     use steel_extension_api::{
         GameMode, TemplateState, events::Location, inventory_snapshot::InventorySnapshot,
@@ -264,6 +285,27 @@ pub mod fake {
             state.operations.insert(operation, OperationStatus::Pending);
             Ok(operation)
         }
+
+        fn queue_transfer(
+            &self,
+            player: Player,
+            destination: Destination<'_>,
+        ) -> Result<(), String> {
+            let world = match destination {
+                Destination::Domain(domain) => {
+                    self.record("switch_domain", &format!("{player},{}", domain.as_str()))?;
+                    format!("{}:default", domain.as_str())
+                }
+                Destination::World(world) | Destination::WorldSpawn(world) => {
+                    self.record("select_world", &format!("{player},{}", world.as_str()))?;
+                    world.as_str().to_owned()
+                }
+            };
+            let mut state = self.state.borrow_mut();
+            state.ready.remove(&player);
+            state.worlds.insert(player, world);
+            Ok(())
+        }
     }
 
     impl Host for FakeHost {
@@ -283,8 +325,20 @@ pub mod fake {
             self.start_operation("remove_world", key)
         }
 
-        fn destroy_temporary_domain(&self, domain: &str) -> Result<Operation, String> {
-            self.start_operation("destroy_temporary_domain", domain)
+        fn retire_domain(
+            &self,
+            domain: &str,
+            pending: &mut Option<Operation>,
+        ) -> Result<bool, String> {
+            advance_retirement(
+                pending,
+                || self.start_operation("destroy_temporary_domain", domain),
+                |operation| match self.operation_status(operation) {
+                    Ok(OperationStatus::Pending) => Poll::Pending,
+                    Ok(OperationStatus::Ready) => Poll::Ready(Ok(())),
+                    Ok(OperationStatus::Failed(error)) | Err(error) => Poll::Ready(Err(error)),
+                },
+            )
         }
 
         fn operation_status(&self, operation: Operation) -> Result<OperationStatus, String> {
@@ -335,21 +389,16 @@ pub mod fake {
                 .ok_or_else(|| "unknown player".to_owned())
         }
 
-        /// Moves the player to `<domain>:default` and marks it not ready.
-        fn switch_domain(&self, player: Player, domain: &str) -> Result<(), String> {
-            self.record("switch_domain", &format!("{player},{domain}"))?;
-            let mut state = self.state.borrow_mut();
-            state.ready.remove(&player);
-            state.worlds.insert(player, format!("{domain}:default"));
-            Ok(())
-        }
-
-        fn select_world(&self, player: Player, key: &str) -> Result<(), String> {
-            self.record("select_world", &format!("{player},{key}"))?;
-            let mut state = self.state.borrow_mut();
-            state.ready.remove(&player);
-            state.worlds.insert(player, key.to_owned());
-            Ok(())
+        fn transfer(
+            &self,
+            player: Player,
+            transfer: &mut Transfer,
+            destination: Destination<'_>,
+            current_world: Option<&str>,
+        ) -> Result<TransferProgress, String> {
+            transfer.advance_with(destination, current_world, |destination| {
+                self.queue_transfer(player, destination)
+            })
         }
 
         fn teleport_to(&self, player: Player, destination: &Location) -> Result<(), String> {

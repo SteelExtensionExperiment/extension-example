@@ -1,5 +1,7 @@
-//! Native service contract for temporary lobby and arena rooms.
+//! Native service contracts for minigame rooms and their shared lifecycle.
 #![recursion_limit = "256"]
+
+pub mod lifecycle;
 
 use steel_extension_api::{
     ApiResult, PlayerId, PlayerInfo, Position, Server, WorldSettings, services,
@@ -119,4 +121,9 @@ pub type DynRooms = stabby::dynptr!(stabby::boxed::Box<dyn Rooms + Send + Sync>)
 /// Resolve the installed room provider using Steel's ABI check.
 pub fn rooms() -> Result<&'static DynRooms, String> {
     services::get(ROOMS)
+}
+
+/// Resolve the installed lifecycle provider using Steel's ABI check.
+pub fn lifecycle() -> Result<&'static lifecycle::DynLifecycle, String> {
+    services::get(lifecycle::LIFECYCLE)
 }

@@ -55,7 +55,11 @@ impl Matches for MatchService {
                 store: &store,
                 config: &manager.config,
             };
-            runtime.start_match(&LiveHost { server: &server }, &context, &request)
+            let host = LiveHost {
+                server: &server,
+                lifecycle: manager.lifecycle,
+            };
+            runtime.start_match(&host, &context, &request)
         };
         start().map_err(ApiString::from).into()
     }
@@ -96,7 +100,11 @@ pub fn on_tick(server: &Server<'_>, _tick: u64) {
             store: &store,
             config: &manager.config,
         };
-        runtime.tick(&LiveHost { server }, &context, incoming)
+        let host = LiveHost {
+            server,
+            lifecycle: manager.lifecycle,
+        };
+        runtime.tick(&host, &context, incoming)
     };
     for emission in emissions {
         let result: Result<(), ApiString> = match &emission {

@@ -1,0 +1,11 @@
+[package]
+name = "food-rules"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libfood_rules.so"
+linux-aarch64 = "libfood_rules.so"
+macos-x86_64 = "libfood_rules.dylib"
+macos-aarch64 = "libfood_rules.dylib"
+windows-x86_64 = "food_rules.dll"
+windows-aarch64 = "food_rules.dll"
