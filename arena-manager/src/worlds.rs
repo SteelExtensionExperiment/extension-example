@@ -17,8 +17,7 @@ pub enum Pending<O> {
     Clone(O),
     Remove(O),
     RetryRemove,
-    Destroy(O),
-    RetryDestroy,
+    Retire(Option<O>),
 }
 
 impl<O> Pending<O> {
@@ -26,7 +25,7 @@ impl<O> Pending<O> {
         match self {
             Self::Clone(_) => WorldReadiness::Creating,
             Self::Remove(_) | Self::RetryRemove => WorldReadiness::Removing,
-            Self::Destroy(_) | Self::RetryDestroy => WorldReadiness::DestroyingDomain,
+            Self::Retire(_) => WorldReadiness::DestroyingDomain,
         }
     }
 }
@@ -128,7 +127,7 @@ impl<O: Copy> ArenaWorld<O> {
             },
             Pending::Remove(operation) => match status(host, operation) {
                 OperationStatus::Pending => {}
-                OperationStatus::Ready => self.destroy_domain(host, events),
+                OperationStatus::Ready => return self.retire_domain(host, None, events),
                 OperationStatus::Failed(message) => {
                     events.push(self.cleanup_failed(message));
                     self.set(Pending::RetryRemove);
@@ -141,25 +140,26 @@ impl<O: Copy> ArenaWorld<O> {
                     .map_or(Pending::RetryRemove, Pending::Remove);
                 self.set(next);
             }
-            Pending::Destroy(operation) => match status(host, operation) {
-                OperationStatus::Pending => {}
-                OperationStatus::Ready => return false,
-                OperationStatus::Failed(message) => {
-                    events.push(self.cleanup_failed(message));
-                    self.set(Pending::RetryDestroy);
-                }
-            },
-            Pending::RetryDestroy => self.destroy_domain(host, events),
+            Pending::Retire(operation) => return self.retire_domain(host, operation, events),
         }
         true
     }
 
-    fn destroy_domain<H: Host<Operation = O>>(&mut self, host: &H, events: &mut Vec<WorldEvent>) {
-        let result = host.destroy_temporary_domain(&self.domain);
-        let next = self
-            .attempt(result, events)
-            .map_or(Pending::RetryDestroy, Pending::Destroy);
-        self.set(next);
+    fn retire_domain<H: Host<Operation = O>>(
+        &mut self,
+        host: &H,
+        mut operation: Option<O>,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
+        let result = host.retire_domain(&self.domain, &mut operation);
+        self.set(Pending::Retire(operation));
+        match result {
+            Ok(done) => !done,
+            Err(message) => {
+                events.push(self.cleanup_failed(message));
+                true
+            }
+        }
     }
 }
 
@@ -250,7 +250,7 @@ mod tests {
             Some(
                 Pending::Clone(operation)
                 | Pending::Remove(operation)
-                | Pending::Destroy(operation),
+                | Pending::Retire(Some(operation)),
             ) => operation,
             other => panic!("no operation in flight: {other:?}"),
         }

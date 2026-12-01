@@ -44,7 +44,8 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
         .map_err(|error| format!("invalid config.toml: {error}"))?;
     let data_directory = PathBuf::from(context.data_directory().as_str());
     let store = store::ArenaStore::load(&data_directory.join(state::ARENAS_FILE))?;
-    state::ArenaManager::install(config, store, data_directory)?;
+    let lifecycle = minigame_api::lifecycle()?;
+    state::ArenaManager::install(config, store, data_directory, lifecycle)?;
     services::register::<arena_manager_api::DynMatches>(
         &context,
         arena_manager_api::MATCHES,
@@ -56,7 +57,7 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
 steel_extension_api::export_extension! {
     name: "arena-manager",
     version: "0.1.0",
-    depends: ["world-cloner"],
+    depends: ["world-cloner", "minigame"],
     soft_depends: [],
     pre_init: pre_init,
     init: init,

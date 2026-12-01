@@ -7,6 +7,7 @@ name = "arena-manager"
 version = "0.1.0"
 dependencies = [
  "arena-manager-api",
+ "minigame-api",
  "serde",
  "steel-extension-api",
  "toml",
@@ -47,6 +48,13 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "minigame-api"
+version = "0.1.0"
+dependencies = [
+ "steel-extension-api",
+]
 
 [[package]]
 name = "proc-macro-crate"

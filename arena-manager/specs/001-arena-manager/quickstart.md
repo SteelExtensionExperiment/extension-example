@@ -5,6 +5,7 @@ Run from the **Steel checkout** (`SteelExtensionMC/`), where this extension sits
 ## Prerequisites
 
 - world-cloner built and its host platform merged ([plan.md](plan.md#platform-dependencies)), with one template configured, for example `arena_a`.
+- Minigame built for player transfers and temporary domain retirement.
 - The service match flow also needs the registry and orchestrator contract (O2); until then steps 1-5 (arenas) can be checked, and the match steps need a temporary test caller that the user approves.
 
 ## Automated checks
@@ -24,6 +25,7 @@ A native test for this extension is O1 (research R10).
 ```sh
 python3 package-extension.py extension-example/arena-manager
 python3 package-extension.py extension-example/world-cloner
+python3 package-extension.py extension-example/minigame
 ```
 
 Create `extensions/arena-manager/config.toml`:

@@ -4,9 +4,10 @@
 //! blocks. A call does at most one transition. The caller owns the timeout and passes it in
 //! ticks (`player_ready_timeout_seconds` times the ticks per second).
 use crate::{
-    host::{Host, domain_of},
+    host::Host,
     store::{Lobby, Spawn},
 };
+use minigame_api::lifecycle::{Destination, Transfer, TransferProgress, domain_of};
 use steel_extension_api::{
     GameMode, events::Location, inventory_snapshot::InventorySnapshot,
     stabby::string::String as ApiString,
@@ -32,10 +33,36 @@ fn timed_out(waited: &mut u32, timeout_ticks: u32) -> bool {
     *waited >= timeout_ticks
 }
 
-#[derive(Debug)]
-enum ArrivalStep {
-    Switch,
-    WaitReady,
+fn advance_transfer<H: Host>(
+    host: &H,
+    player: H::Player,
+    transfer: &mut Transfer,
+    destination: Destination<'_>,
+) -> Result<TransferProgress, String> {
+    let selecting_spawn =
+        matches!(destination, Destination::WorldSpawn(_)) && !transfer.requested();
+    let current_world = if !selecting_spawn && host.player_ready(player) {
+        Some(host.player_world(player)?)
+    } else {
+        None
+    };
+    host.transfer(player, transfer, destination, current_world.as_deref())
+}
+
+fn wait_for_player<H: Host>(
+    host: &H,
+    player: H::Player,
+    waited: &mut u32,
+    timeout_ticks: u32,
+) -> Progress {
+    if timed_out(waited, timeout_ticks) {
+        Progress::Failed(format!(
+            "{} was not ready after {timeout_ticks} ticks",
+            display_name(host, player)
+        ))
+    } else {
+        Progress::Pending
+    }
 }
 
 /// Moves a player into a match world: switch domain, wait until ready, teleport, restore the kit.
@@ -45,7 +72,8 @@ pub struct Arrival<P> {
     world_key: String,
     spawn: Spawn,
     kit: InventorySnapshot,
-    step: ArrivalStep,
+    transfer: Transfer,
+    started: bool,
     waited: u32,
 }
 
@@ -56,7 +84,8 @@ impl<P: Copy> Arrival<P> {
             world_key,
             spawn,
             kit,
-            step: ArrivalStep::Switch,
+            transfer: Transfer::default(),
+            started: false,
             waited: 0,
         }
     }
@@ -68,36 +97,22 @@ impl<P: Copy> Arrival<P> {
                 display_name(host, self.player)
             ));
         }
-        match self.step {
-            ArrivalStep::Switch => self.switch(host),
-            ArrivalStep::WaitReady => self.wait_ready(host, timeout_ticks),
-        }
-    }
-
-    fn switch<H: Host<Player = P>>(&mut self, host: &H) -> Progress {
-        let domain = domain_of(&self.world_key);
-        let current = match host.player_world(self.player) {
-            Ok(world) => world,
+        let progress = match advance_transfer(
+            host,
+            self.player,
+            &mut self.transfer,
+            Destination::Domain(domain_of(&self.world_key).into()),
+        ) {
+            Ok(progress) => progress,
             Err(error) => return Progress::Failed(error),
         };
-        if domain_of(&current) != domain
-            && let Err(error) = host.switch_domain(self.player, domain)
-        {
-            return Progress::Failed(error);
-        }
-        self.step = ArrivalStep::WaitReady;
-        Progress::Pending
-    }
-
-    fn wait_ready<H: Host<Player = P>>(&mut self, host: &H, timeout_ticks: u32) -> Progress {
-        if !host.player_ready(self.player) {
-            if timed_out(&mut self.waited, timeout_ticks) {
-                return Progress::Failed(format!(
-                    "{} was not ready after {timeout_ticks} ticks",
-                    display_name(host, self.player)
-                ));
-            }
+        if !self.started || progress == TransferProgress::Queued {
+            self.started = true;
+            self.waited = 0;
             return Progress::Pending;
+        }
+        if progress == TransferProgress::Pending {
+            return wait_for_player(host, self.player, &mut self.waited, timeout_ticks);
         }
         let destination = Location {
             world: ApiString::from(self.world_key.as_str()),
@@ -117,21 +132,14 @@ impl<P: Copy> Arrival<P> {
     }
 }
 
-#[derive(Debug)]
-enum LobbyStep {
-    SelectWorld { last_error: String },
-    WaitReady,
-}
-
 /// Moves a player to the lobby: select the lobby world, wait until ready, teleport, set the
 /// game mode. The caller starts it only for players that are alive.
 #[derive(Debug)]
 pub struct LobbyReturn<P> {
     player: P,
-    world: String,
     destination: Location,
     game_mode: GameMode,
-    step: LobbyStep,
+    transfer: Transfer,
     waited: u32,
 }
 
@@ -139,7 +147,6 @@ impl<P: Copy> LobbyReturn<P> {
     pub fn new(player: P, lobby: &Lobby) -> Self {
         Self {
             player,
-            world: lobby.world.clone(),
             destination: Location {
                 world: ApiString::from(lobby.world.as_str()),
                 x: lobby.x,
@@ -149,9 +156,7 @@ impl<P: Copy> LobbyReturn<P> {
                 pitch: lobby.pitch,
             },
             game_mode: lobby.game_mode.into(),
-            step: LobbyStep::SelectWorld {
-                last_error: String::new(),
-            },
+            transfer: Transfer::default(),
             waited: 0,
         }
     }
@@ -160,39 +165,32 @@ impl<P: Copy> LobbyReturn<P> {
         if !host.is_connected(self.player) {
             return Progress::Done;
         }
-        match &mut self.step {
-            LobbyStep::SelectWorld { last_error } => {
-                // The player may still be mid-relocation, so an error is retried until timeout.
-                let Err(error) = host.select_world(self.player, &self.world) else {
-                    self.step = LobbyStep::WaitReady;
-                    self.waited = 0;
-                    return Progress::Pending;
-                };
-                *last_error = error;
-                if timed_out(&mut self.waited, timeout_ticks) {
-                    return Progress::Failed(last_error.clone());
+        match advance_transfer(
+            host,
+            self.player,
+            &mut self.transfer,
+            Destination::WorldSpawn(self.destination.world.as_str().into()),
+        ) {
+            Ok(TransferProgress::Arrived) => {
+                let result = host
+                    .teleport_to(self.player, &self.destination)
+                    .and_then(|()| host.set_game_mode(self.player, self.game_mode));
+                match result {
+                    Ok(()) => Progress::Done,
+                    Err(error) => Progress::Failed(error),
                 }
+            }
+            Ok(TransferProgress::Queued) => {
+                self.waited = 0;
                 Progress::Pending
             }
-            LobbyStep::WaitReady => self.wait_ready(host, timeout_ticks),
-        }
-    }
-
-    fn wait_ready<H: Host<Player = P>>(&mut self, host: &H, timeout_ticks: u32) -> Progress {
-        if !host.player_ready(self.player) {
-            if timed_out(&mut self.waited, timeout_ticks) {
-                return Progress::Failed(format!(
-                    "{} was not ready after {timeout_ticks} ticks",
-                    display_name(host, self.player)
-                ));
+            Ok(TransferProgress::Pending) => {
+                wait_for_player(host, self.player, &mut self.waited, timeout_ticks)
             }
-            return Progress::Pending;
-        }
-        let result = host
-            .teleport_to(self.player, &self.destination)
-            .and_then(|()| host.set_game_mode(self.player, self.game_mode));
-        match result {
-            Ok(()) => Progress::Done,
+            // The player may still be mid-relocation when the first request is attempted.
+            Err(_) if !self.transfer.requested() && !timed_out(&mut self.waited, timeout_ticks) => {
+                Progress::Pending
+            }
             Err(error) => Progress::Failed(error),
         }
     }
@@ -370,5 +368,19 @@ mod tests {
                 "set_game_mode(1,Adventure)"
             ]
         );
+    }
+
+    #[test]
+    fn ready_player_in_another_world_has_not_arrived_at_the_lobby() {
+        let host = FakeHost::default();
+        host.add_player(PLAYER, "match1:map");
+        let mut back = LobbyReturn::new(PLAYER, &lobby());
+        assert_eq!(back.advance(&host, TIMEOUT), Progress::Pending);
+        host.add_player(PLAYER, "lobby:other");
+        assert_eq!(back.advance(&host, TIMEOUT), Progress::Pending);
+        assert_eq!(host.calls(), ["select_world(1,lobby:main)"]);
+
+        host.add_player(PLAYER, "lobby:main");
+        assert_eq!(back.advance(&host, TIMEOUT), Progress::Done);
     }
 }

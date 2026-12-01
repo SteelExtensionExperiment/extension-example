@@ -7,6 +7,7 @@ use crate::{
     runtime::{Incoming, Runtime},
     store::ArenaStore,
 };
+use minigame_api::lifecycle::DynLifecycle;
 use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
@@ -19,6 +20,7 @@ pub const ARENAS_FILE: &str = "arenas.toml";
 /// Everything the arena manager owns.
 pub struct ArenaManager {
     pub config: Config,
+    pub lifecycle: &'static DynLifecycle,
     store: Mutex<ArenaStore>,
     runtime: Mutex<Runtime<PlayerId, Operation>>,
     /// Deaths, quits and respawns seen by handlers, resolved on the next tick (research R8).
@@ -34,10 +36,12 @@ impl ArenaManager {
         config: Config,
         store: ArenaStore,
         data_directory: PathBuf,
+        lifecycle: &'static DynLifecycle,
     ) -> Result<(), String> {
         ARENA_MANAGER
             .set(Self {
                 config,
+                lifecycle,
                 store: Mutex::new(store),
                 runtime: Mutex::new(Runtime::default()),
                 incoming: Mutex::new(Vec::new()),

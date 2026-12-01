@@ -20,7 +20,7 @@ Decisions taken before writing (asked of the user, rounds 1-3):
 | D6 | **Disconnect counts as a loss. Simultaneous death is a draw** (no winner), so a result has three outcomes: won, lost, draw. |
 | D7 | **World limit** is configured. When it is reached and every arena is busy, a request is rejected at once; the game orchestrator queues and retries. Arena-manager has no queue. |
 | D8 | **Cleanup:** a world with no running match is removed, then its emptied domain. |
-| D9 | **Cross-extension dependency:** no `game-registry`. Arena-manager `depends: ["world-cloner"]` and never depends on the orchestrator. The orchestrator calls arena-manager's `arena-manager:match/v1` service; results travel back as the `MatchFinished` / `MatchFailed` hook actions defined in `arena-manager-api`, so no cycle exists. Game types are opaque names here and kits arrive per player in the start request. |
+| D9 | **Cross-extension dependencies:** Arena Manager uses `world-cloner` for cloned worlds and `minigame` for player transfers and temporary domain retirement. The orchestrator calls Arena Manager's `arena-manager:match/v1` service. Results travel back as the `MatchFinished` / `MatchFailed` hook actions defined in `arena-manager-api`. Game types are opaque names here and kits arrive per player in the start request. |
 
 **Communication (O2, decided):** calls go down through the service `arena-manager:match/v1`; results go up
 through hook actions (`specs/extension-communication.md` in the Steel checkout). The kit field of

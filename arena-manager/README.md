@@ -7,16 +7,19 @@ Contract crate: [`arena-manager-api`](../arena-manager-api/src/lib.rs). Spec:
 ## Status
 
 Implemented: `config.toml` and `arenas.toml`, the `/arena` commands (including `matches`), the arena and
-world allocator, the match state machine, world creation and cleanup through `world-cloner`, player
-transfers and lobby returns, the `arena-manager:match/v1` service and the `MatchFinished` /
-`MatchFailed` actions. All of it is unit tested against a fake host (73 tests); **nothing has run on a
-live server yet**. The open points are listed in `specs/001-arena-manager/plan.md`.
+world allocator, the match state machine, world cloning and removal through `world-cloner`, player
+transfers and temporary domain retirement through `minigame`, the `arena-manager:match/v1` service
+and the `MatchFinished` / `MatchFailed` actions. The match runtime has unit tests against a fake
+host. The open points are listed in `specs/001-arena-manager/plan.md`.
 
 ## Layout
 
 Lives in `extension-example/` of a Steel checkout, so it reaches the API through
 `../../steel-extension-api`. Other extensions' contracts are referenced by sibling path. Ownership
 rules: `specs/extensions-workflow.md` in the Steel checkout.
+
+Install the [Minigame](../minigame/README.md) and [World Cloner](../world-cloner/README.md)
+extensions alongside Arena Manager. Steel loads both dependencies before Arena Manager.
 
 ## Configuration
 
