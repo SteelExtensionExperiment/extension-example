@@ -441,7 +441,8 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                 Effect::MoveWinnerToLobby(player) => self.start_lobby_return(ctx, player),
                 Effect::ReleaseArena => {
                     let record = &self.records[index];
-                    self.worlds.release_arena(&record.world_key, &record.arena);
+                    self.worlds
+                        .release_arena(&record.world_key, &record.game_type, &record.arena);
                 }
                 Effect::Finished(results) => {
                     emissions.push(Emission::Finished(finished(&self.records[index], &results)));

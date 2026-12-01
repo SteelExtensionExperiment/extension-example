@@ -46,7 +46,7 @@ pub struct Lobby {
     pub game_mode: LobbyGameMode,
 }
 
-/// A spawn point; coordinates only, since every world cloned for the game type is identical.
+/// A spawn point; coordinates only, since every world cloned from the template is identical.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spawn {

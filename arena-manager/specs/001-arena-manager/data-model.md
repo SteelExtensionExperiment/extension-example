@@ -44,7 +44,7 @@ Validation at load: unique game type names, unique arena names per game type, un
 | Entity | Fields |
 | --- | --- |
 | `ArenaManager` | `store: ArenaStore`, `config`, `worlds: Vec<ArenaWorld>`, `matches: Vec<Match>`, `next_match_id`, `next_domain_id`, `deaths: SyncMutex<Vec<PlayerEvent>>`. |
-| `ArenaWorld` | `key` (`arena<n>:map`), `domain`, `game_type`, `state: Creating(Operation) | Ready | Removing(Operation) | DestroyingDomain(Operation)`, `busy: Set<arena name>`. |
+| `ArenaWorld` | `key` (`arena<n>:map`), `domain`, `template`, `state: Creating(Operation) | Ready | Removing(Operation) | DestroyingDomain(Operation)`, `busy: Set<(game type, arena name)>`. |
 | `Match` | `id`, `game_type`, `arena`, `world`, `state: Preparing | Starting | Running | Ending { remaining_ticks } | Finished`, `players: Vec<MatchPlayer>`. |
 | `MatchPlayer` | `{ id: PlayerId, uuid, name, slot, step: Pending | Switching | Ready | Placed, alive: bool, outcome: Option<Outcome> }`. |
 | `Outcome` | `Won | Lost | Draw`. |

@@ -13,7 +13,7 @@ Decisions taken before writing (asked of the user, rounds 1-3):
 | # | Decision |
 | --- | --- |
 | D1 | **Arena** = one match at a time, with N ordered player slots and one spawn point per slot. N is configurable per arena, not fixed at 2. |
-| D2 | **Arena type is the game type.** A game type has one arena configuration (a list of arenas) saved once; it applies to every world spawned for that game type. One world holds all arenas of its game type. |
+| D2 | **Arena type is the game type.** A game type has one arena configuration (a list of arenas) saved once; it applies to every world spawned from its template. One world holds the arenas of every game type that clones the same template; each arena belongs to one game type and has its own spot on the map, so game types never overlap. |
 | D3 | **Arenas and spawn points are created by commands** and persist across restarts. |
 | D4 | **The kit** (game mode and items) is managed by the game orchestrator and arrives in each start-match request. Arena-manager applies it and stores none. |
 | D5 | **One lobby location** (plus a game mode), set by command. Dead players return there at once; the winner follows after a countdown (default 10 s). |
@@ -131,7 +131,7 @@ players with their alive status.
 ### Functional Requirements
 
 - **FR-001**: Arena-manager MUST store, per game type, a list of arenas. Each arena has a unique name within the game type and an ordered list of spawn points (position, yaw, pitch) indexed by slot starting at 1.
-- **FR-002**: Spawn positions MUST be stored as coordinates only, without a world key, because every world spawned for the game type is identical. They apply to every new world.
+- **FR-002**: Spawn positions MUST be stored as coordinates only, without a world key, because every world spawned from the template is identical. They apply to every new world.
 - **FR-003**: An arena is **complete** when its slots are contiguous from 1 and number at least 2. Only complete arenas are used.
 - **FR-004**: Commands MUST exist to create and remove an arena, set, remove and list spawn points, set the lobby, and list matches (see [contracts/commands.md](contracts/commands.md)). Each is guarded by its own permission.
 - **FR-005**: Arenas and the lobby MUST be saved to disk when a command changes them and loaded at `init`. A corrupt file MUST refuse to start the extension with a message naming the file and cause.
@@ -174,7 +174,7 @@ players with their alive status.
 - **O1 (open)**: where the extension's native integration test lives (as in world-cloner O1).
 - **O2 (decided)**: no `game-registry`; service `arena-manager:match/v1` plus actions `MatchFinished`/`MatchFailed`; `Outcome` is `Won | Lost | Draw`; draw handling for statistics is proposed as neither win nor loss (confirm). Still open: the kit field (host spec 007).
 - **O3 (open)**: how a dead player is moved out of the respawn screen (research R6); may need a host change.
-- **O4 (confirm)**: one new temporary domain per cloned world (D2 keeps all arenas of a game type in one world).
+- **O4 (confirm)**: one new temporary domain per cloned world (D2 keeps the arenas of all game types sharing a template in one world).
 - **O5 (confirm)**: a request is matched to an arena whose slot count equals the number of players.
 - **O6 (confirm)**: which world-cloner template a game type clones, and where that is configured. Proposed: `/arena template <gametype> <template>`, saved with the arenas and validated against the `templates()` listing.
 - **O7 (confirm)**: with more than two slots, the last player standing wins and each earlier death returns to the lobby at once.
