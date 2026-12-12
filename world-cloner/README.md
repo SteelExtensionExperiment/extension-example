@@ -58,8 +58,13 @@ the process.
 | Command | Permission |
 | --- | --- |
 | `/worldcloner templates` | `worldcloner.templates` |
-| `/worldcloner clone <template> <key> <new\|existing>` | `worldcloner.clone` |
+| `/worldcloner clone <template> <key> <new\|existing> [ram\|disk]` | `worldcloner.clone` |
 | `/worldcloner create <generator> <key> <new\|existing>` | `worldcloner.create` |
 | `/worldcloner remove <key>` | `worldcloner.remove` |
 
 `<key>` is `domain:world`. Results are sent to the sender and logged.
+
+`clone` keeps the world in RAM by default. With `disk` the template's chunks are written to
+`<save_path>/<domain>/worlds/<world>/` and the world saves there; it is not reloaded after a
+restart, `remove` saves and keeps the folder, and a clone whose folder already exists is refused.
+Disk clones are command-only; the service always clones into RAM.

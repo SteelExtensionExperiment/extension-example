@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use steel_extension_api::{
-    BlockPos, Difficulty as HostDifficulty, GameMode as HostGameMode, WorldSettings,
+    BlockPos, CloneStorage, Difficulty as HostDifficulty, GameMode as HostGameMode, WorldSettings,
 };
 use world_cloner_api::{CloneRequest, CloneTarget, CreateRequest, TemplateInfo, TemplateState};
 
@@ -104,7 +104,8 @@ impl Cloner {
             .collect()
     }
 
-    /// Starts cloning a Ready template; an unset game mode takes the template's configured one.
+    /// Starts cloning a Ready template into `storage`; an unset game mode takes the template's
+    /// configured one.
     ///
     /// # Errors
     /// The template is unknown, still loading or failed, or the host refuses the request.
@@ -112,6 +113,7 @@ impl Cloner {
         &self,
         host: &H,
         request: CloneRequest,
+        storage: CloneStorage,
     ) -> Result<H::Operation, String> {
         let name = request.template.as_str();
         let template = self
@@ -133,7 +135,13 @@ impl Cloner {
             settings.default_game_mode =
                 Some(HostGameMode::from(template.default_game_mode)).into();
         }
-        host.clone_world(&template_key, &request.key, request.target, settings)
+        host.clone_world(
+            &template_key,
+            &request.key,
+            request.target,
+            settings,
+            storage,
+        )
     }
 
     /// A create request for the admin command: the `[create]` settings of the configuration.
@@ -237,7 +245,7 @@ mod tests {
         let cloner = cloner();
         let clone = |name| {
             cloner
-                .clone_world(&host, request(name, no_overrides()))
+                .clone_world(&host, request(name, no_overrides()), CloneStorage::Ram)
                 .unwrap_err()
         };
         assert_eq!(clone("nope"), "unknown template nope");
@@ -251,7 +259,7 @@ mod tests {
     fn clone_uses_the_host_key_and_fills_the_default_game_mode() {
         let host = host();
         cloner()
-            .clone_world(&host, request("ready", no_overrides()))
+            .clone_world(&host, request("ready", no_overrides()), CloneStorage::Ram)
             .unwrap();
         let calls = host.calls.borrow();
         let [
@@ -260,6 +268,7 @@ mod tests {
                 key,
                 target,
                 settings,
+                ..
             },
         ] = calls.as_slice()
         else {
@@ -287,7 +296,7 @@ mod tests {
             difficulty: Some(Difficulty::Hard).into(),
         };
         cloner()
-            .clone_world(&host, request("ready", settings))
+            .clone_world(&host, request("ready", settings), CloneStorage::Ram)
             .unwrap();
         let calls = host.calls.borrow();
         let [Call::Clone { settings, .. }] = calls.as_slice() else {
@@ -314,7 +323,8 @@ mod tests {
         host.refused
             .borrow_mut()
             .insert("arena:one".to_owned(), "key in use".to_owned());
-        let result = cloner().clone_world(&host, request("ready", no_overrides()));
+        let result =
+            cloner().clone_world(&host, request("ready", no_overrides()), CloneStorage::Ram);
         assert_eq!(result, Err("key in use".to_owned()));
     }
 

@@ -1,6 +1,8 @@
 //! [`HostWorlds`] for the real host [`Server`].
 
-use steel_extension_api::{Operation, OperationState, PlayerId, Server, WorldSettings};
+use steel_extension_api::{
+    CloneStorage, Operation, OperationState, PlayerId, Server, WorldSettings,
+};
 use world_cloner_api::{CloneSettings, CloneTarget, TemplateStatus};
 
 use crate::host::{HostWorlds, OpStatus};
@@ -33,10 +35,11 @@ impl HostWorlds for ServerHost<'_> {
         key: &str,
         target: CloneTarget,
         settings: CloneSettings,
+        storage: CloneStorage,
     ) -> Result<Operation, String> {
         owned!(
             self.0
-                .clone_world(template_key.into(), key.into(), target, settings),
+                .clone_world(template_key.into(), key.into(), target, settings, storage)
         )
     }
 

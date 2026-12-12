@@ -1,7 +1,7 @@
 //! The `world-cloner:clone/v1` service implementation.
 
 use steel_extension_api::{
-    ApiResult, Operation, Server,
+    ApiResult, CloneStorage, Operation, Server,
     stabby::{self, str::Str, string::String as ApiString, vec::Vec as ApiVec},
 };
 use world_cloner_api::{CloneRequest, CreateRequest, TemplateInfo, WorldCloner};
@@ -27,7 +27,12 @@ impl WorldCloner for ServiceImpl {
     }
 
     fn clone_world(&self, server: Server<'_>, request: CloneRequest) -> ApiResult<Operation> {
-        into_api(self.0.cloner.clone_world(&ServerHost(server), request))
+        // The service contract has no storage choice; disk clones are command-only.
+        into_api(
+            self.0
+                .cloner
+                .clone_world(&ServerHost(server), request, CloneStorage::Ram),
+        )
     }
 
     fn create_world(&self, server: Server<'_>, request: CreateRequest) -> ApiResult<Operation> {

@@ -3,7 +3,7 @@
 //! The logic is written against [`HostWorlds`] so it can be tested with a fake; `Operation` and
 //! `PlayerId` cannot be constructed outside the host API crate, hence the associated types.
 
-use steel_extension_api::WorldSettings;
+use steel_extension_api::{CloneStorage, WorldSettings};
 use world_cloner_api::{CloneSettings, CloneTarget, TemplateStatus};
 
 /// Result of polling a host operation once.
@@ -45,7 +45,7 @@ pub trait HostWorlds {
     /// The host's immediate refusal.
     fn load_template(&self, key: &str, path: &str) -> Result<Self::Operation, String>;
 
-    /// Starts cloning the template `template_key` as the world `key`.
+    /// Starts cloning the template `template_key` as the world `key`, kept in `storage`.
     ///
     /// # Errors
     /// The host's immediate refusal.
@@ -55,6 +55,7 @@ pub trait HostWorlds {
         key: &str,
         target: CloneTarget,
         settings: CloneSettings,
+        storage: CloneStorage,
     ) -> Result<Self::Operation, String>;
 
     /// Starts creating a generated world.
@@ -90,7 +91,10 @@ pub(crate) mod fake {
     use std::cell::{Cell, RefCell};
     use std::collections::{HashMap, VecDeque};
 
-    use super::{CloneSettings, CloneTarget, HostWorlds, OpStatus, TemplateStatus, WorldSettings};
+    use super::{
+        CloneSettings, CloneStorage, CloneTarget, HostWorlds, OpStatus, TemplateStatus,
+        WorldSettings,
+    };
 
     /// One recorded host call.
     #[derive(Debug)]
@@ -104,6 +108,7 @@ pub(crate) mod fake {
             key: String,
             target: CloneTarget,
             settings: CloneSettings,
+            storage: CloneStorage,
         },
         Create {
             key: String,
@@ -182,12 +187,14 @@ pub(crate) mod fake {
             key: &str,
             target: CloneTarget,
             settings: CloneSettings,
+            storage: CloneStorage,
         ) -> Result<u32, String> {
             let call = Call::Clone {
                 template_key: template_key.to_owned(),
                 key: key.to_owned(),
                 target,
                 settings,
+                storage,
             };
             self.start(key, call)
         }
