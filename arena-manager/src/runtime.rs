@@ -23,6 +23,11 @@ use steel_extension_api::{
 /// Server tick rate. The host exposes none to extensions.
 const TICKS_PER_SECOND: u32 = 20;
 /// Idle worlds are checked for removal once per second.
+/// Big title shown to the last player standing during the lobby countdown.
+const WIN_TITLE: &str = r#"{"text":"You won!","color":"gold","bold":true}"#;
+/// Outlasts the one-second countdown refresh so the title never fades between updates.
+const WIN_TITLE_STAY_TICKS: i32 = 2 * TICKS_PER_SECOND.cast_signed();
+const WIN_TITLE_FADE_OUT_TICKS: i32 = 10;
 const CLEANUP_INTERVAL_TICKS: u64 = TICKS_PER_SECOND as u64;
 
 /// Something a handler saw; resolved on the next tick (research R8).
@@ -433,8 +438,9 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                     }
                 }
                 Effect::Countdown { winner, seconds } => {
-                    let text = format!("Returning to the lobby in {seconds}");
-                    if let Err(error) = host.send_action_bar(winner, &text) {
+                    let subtitle = format!("Returning to the lobby in {seconds}");
+                    let times = (0, WIN_TITLE_STAY_TICKS, WIN_TITLE_FADE_OUT_TICKS);
+                    if let Err(error) = host.send_title(winner, WIN_TITLE, &subtitle, times) {
                         log::warn(format!("countdown for the winner failed: {error}"));
                     }
                 }

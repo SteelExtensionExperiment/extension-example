@@ -70,7 +70,14 @@ pub trait Host {
         kit: &InventorySnapshot,
     ) -> Result<(), String>;
     fn set_game_mode(&self, player: Self::Player, mode: GameMode) -> Result<(), String>;
-    fn send_action_bar(&self, player: Self::Player, text: &str) -> Result<(), String>;
+    /// Shows a big title with a subtitle; fade timings are in client ticks.
+    fn send_title(
+        &self,
+        player: Self::Player,
+        title: &str,
+        subtitle: &str,
+        times: (i32, i32, i32),
+    ) -> Result<(), String>;
 }
 
 /// Turns a host `ApiResult` into a `Result` with an owned message.
@@ -193,8 +200,21 @@ impl Host for LiveHost<'_, '_> {
         api!(self.server.set_game_mode(player, mode))
     }
 
-    fn send_action_bar(&self, player: Self::Player, text: &str) -> Result<(), String> {
-        api!(self.server.send_action_bar(player, Str::new(text)))
+    fn send_title(
+        &self,
+        player: Self::Player,
+        title: &str,
+        subtitle: &str,
+        (fade_in, stay, fade_out): (i32, i32, i32),
+    ) -> Result<(), String> {
+        api!(self.server.send_title(
+            player,
+            Str::new(title),
+            Str::new(subtitle),
+            fade_in,
+            stay,
+            fade_out
+        ))
     }
 }
 
@@ -422,8 +442,14 @@ pub mod fake {
             self.record("set_game_mode", &format!("{player},{mode:?}"))
         }
 
-        fn send_action_bar(&self, player: Player, text: &str) -> Result<(), String> {
-            self.record("send_action_bar", &format!("{player},{text}"))
+        fn send_title(
+            &self,
+            player: Player,
+            title: &str,
+            subtitle: &str,
+            _times: (i32, i32, i32),
+        ) -> Result<(), String> {
+            self.record("send_title", &format!("{player},{title},{subtitle}"))
         }
     }
 }

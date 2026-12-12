@@ -123,10 +123,9 @@ fn full_match_returns_players_and_reports_one_result() {
 
     let emissions = runtime.tick(&host, &ctx(&store, &config), vec![Incoming::Death(1)]);
     assert!(emissions.is_empty());
-    assert!(
-        host.calls()
-            .contains(&"send_action_bar(2,Returning to the lobby in 1)".to_owned())
-    );
+    assert!(host.calls().contains(&format!(
+        "send_title(2,{WIN_TITLE},Returning to the lobby in 1)"
+    )));
     runtime.tick(&host, &ctx(&store, &config), vec![Incoming::Respawn(1)]);
     assert!(
         host.calls()
