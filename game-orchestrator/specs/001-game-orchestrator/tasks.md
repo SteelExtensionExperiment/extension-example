@@ -49,6 +49,8 @@ description: "Task list for the Game Orchestrator extension (queues, kits, signs
 - [x] T014 [US6] `src/service.rs`: receive arena-manager results, free players, fan out to listeners, provide `game_types`. Needs O2 and the stats-visualizer draw decision (O5).
 - [x] T015 [US5] `/orchestrator status` running-match listing and `/queue` details that need match data.
 
+- [x] T018 [US1] G1 of `hunger-games/specs/001-hunger-games/plan.md` (decision O2 there): optional `min_players` and `fill_wait_seconds` per game type, the fill wait in `Queues::form` evaluated on the server tick, start/cancel/countdown notices, `gametype players <name> <max> [min]`, `gametype wait`, `match` with min..max players, `/queue` with `n/max (min m)` and the wait left, the `can_host` setup warning. Tests: timer starts at min, max forms at once, drop below min cancels, late joiner does not reset, exact mode unchanged.
+
 ## Phase 6: Polish
 
 - [x] T016 [P] `README.md` for both crates: layout, configuration, commands, signs, caller rules.

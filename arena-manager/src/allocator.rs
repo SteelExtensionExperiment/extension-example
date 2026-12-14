@@ -1,9 +1,11 @@
-//! Picks the arena and world for a match request. Pure: the caller creates worlds and applies
-//! the result.
-use crate::store::ArenaStore;
+//! Picks the arena and world for a match request. Pure apart from the random arena and slot
+//! choice: the caller creates worlds and applies the result.
 use std::borrow::{Borrow, BorrowMut};
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
+
+use crate::store::{Arena, ArenaStore, Spawn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldReadiness {
@@ -17,20 +19,29 @@ pub enum WorldReadiness {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldView {
     pub key: String,
-    /// World-cloner template the world was cloned from. Game types sharing a template share worlds.
+    /// World-cloner template the world was cloned from. Arenas with the same effective template
+    /// share worlds.
     pub template: String,
     pub readiness: WorldReadiness,
     /// `(game type, arena)` pairs that have a match in this world. Arena names are only unique
     /// within a game type.
     pub busy: HashSet<(String, String)>,
+    /// `false` for a world cloned for a `fresh_world` game type: no other match is placed in it
+    /// and it is removed once idle.
+    pub reusable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Allocation {
     /// The arena is already marked busy in `world`.
     Existing { world: String, arena: String },
-    /// The caller creates a world and marks `arena` busy in it.
-    NewWorld { arena: String },
+    /// The caller clones `template` and marks `arena` busy in the new world, which is
+    /// `reusable` unless the game type wants a fresh world per match.
+    NewWorld {
+        arena: String,
+        template: String,
+        reusable: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +51,8 @@ pub enum Rejection {
         game_type: String,
         player_count: usize,
     },
+    /// Fitting arenas exist, but none has a template.
+    NoTemplate(String),
     NoCapacity,
 }
 
@@ -54,15 +67,49 @@ impl fmt::Display for Rejection {
                 f,
                 "no complete arena for {game_type} with {player_count} players"
             ),
+            Self::NoTemplate(game_type) => {
+                write!(
+                    f,
+                    "game type {game_type} has no template; run /arena template"
+                )
+            }
             Self::NoCapacity => f.write_str("no capacity"),
         }
     }
 }
 
-/// Reserves a free complete arena whose slot count equals `player_count`.
+/// A random number from the standard library's randomly keyed hasher. Arena and slot choice
+/// are not vanilla-observable, so no seeded generator is needed.
+fn random_u64() -> u64 {
+    RandomState::new().hash_one(())
+}
+
+/// Shuffles `items` (Fisher-Yates).
+pub fn shuffle<T>(items: &mut [T]) {
+    for last in (1..items.len()).rev() {
+        let bound = u64::try_from(last + 1).unwrap_or(u64::MAX);
+        let pick = usize::try_from(random_u64() % bound).unwrap_or(last);
+        items.swap(last, pick);
+    }
+}
+
+/// `count` slots of `arena` picked at random, in slot order. Every slot when they are equal.
+pub fn pick_spawns(arena: &Arena, count: usize) -> Vec<Spawn> {
+    let mut indices: Vec<usize> = (0..arena.spawns.len()).collect();
+    shuffle(&mut indices);
+    indices.truncate(count);
+    indices.sort_unstable();
+    indices
+        .into_iter()
+        .map(|index| arena.spawns[index].clone())
+        .collect()
+}
+
+/// Reserves a free complete arena with at least `player_count` slots, chosen at random.
 ///
-/// Only `Ready` worlds cloned from the game type's template are reused, so one world can hold
-/// matches of several game types. Every world counts toward `max_worlds`, whatever its state.
+/// A free arena in a reusable `Ready` world cloned from the arena's effective template is
+/// preferred, so one world can hold matches of several game types; a `fresh_world` game type
+/// never reuses a world. Every world counts toward `max_worlds`, whatever its state.
 pub fn allocate<W: BorrowMut<WorldView>>(
     store: &ArenaStore,
     worlds: &mut [W],
@@ -73,32 +120,37 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     let entry = store
         .game_type(game_type)
         .ok_or_else(|| Rejection::UnknownGameType(game_type.to_owned()))?;
-    let candidates: Vec<&str> = entry
+    let fitting: Vec<&Arena> = entry
         .arenas
         .iter()
-        .filter(|arena| arena.is_complete() && arena.slot_count() == player_count)
-        .map(|arena| arena.name.as_str())
+        .filter(|arena| arena.is_complete() && arena.slot_count() >= player_count)
         .collect();
-    let Some(&first) = candidates.first() else {
+    if fitting.is_empty() {
         return Err(Rejection::NoArena {
             game_type: game_type.to_owned(),
             player_count,
         });
-    };
+    }
+    let mut candidates: Vec<(&str, &str)> = fitting
+        .iter()
+        .filter_map(|arena| Some((arena.name.as_str(), entry.template_of(arena)?)))
+        .collect();
+    if candidates.is_empty() {
+        return Err(Rejection::NoTemplate(game_type.to_owned()));
+    }
+    shuffle(&mut candidates);
 
-    let ready_worlds =
-        worlds
-            .iter_mut()
-            .map(BorrowMut::borrow_mut)
-            .filter(|world: &&mut WorldView| {
-                world.readiness == WorldReadiness::Ready
-                    && entry.template.as_deref() == Some(world.template.as_str())
-            });
-    for world in ready_worlds {
-        let Some(&arena) = candidates.iter().find(|arena| {
-            !world
-                .busy
-                .contains(&(game_type.to_owned(), (**arena).to_owned()))
+    let reusable_worlds = worlds
+        .iter_mut()
+        .map(BorrowMut::borrow_mut)
+        .filter(|world| !entry.fresh_world && world.reusable)
+        .filter(|world| world.readiness == WorldReadiness::Ready);
+    for world in reusable_worlds {
+        let Some(&(arena, _)) = candidates.iter().find(|(arena, template)| {
+            world.template == *template
+                && !world
+                    .busy
+                    .contains(&(game_type.to_owned(), (*arena).to_owned()))
         }) else {
             continue;
         };
@@ -110,8 +162,11 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     }
 
     if worlds.len() < max_worlds {
+        let (arena, template) = candidates[0];
         return Ok(Allocation::NewWorld {
-            arena: first.to_owned(),
+            arena: arena.to_owned(),
+            template: template.to_owned(),
+            reusable: !entry.fresh_world,
         });
     }
     Err(Rejection::NoCapacity)
@@ -128,7 +183,7 @@ pub fn idle_worlds<W: Borrow<WorldView>>(worlds: &[W]) -> impl Iterator<Item = &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Arena, GameTypeEntry, Spawn};
+    use crate::store::GameTypeEntry;
 
     const GAME: &str = "duel";
     const TEMPLATE: &str = "map";
@@ -136,6 +191,7 @@ mod tests {
     fn arena(name: &str, slots: u32) -> Arena {
         Arena {
             name: name.to_owned(),
+            template: None,
             spawns: (1..=slots)
                 .map(|slot| Spawn {
                     slot,
@@ -152,11 +208,17 @@ mod tests {
     fn store(arenas: Vec<Arena>) -> ArenaStore {
         ArenaStore {
             lobby: None,
-            game_types: vec![GameTypeEntry {
-                name: GAME.to_owned(),
-                template: Some(TEMPLATE.to_owned()),
-                arenas,
-            }],
+            game_types: vec![game_type(GAME, arenas)],
+        }
+    }
+
+    fn game_type(name: &str, arenas: Vec<Arena>) -> GameTypeEntry {
+        GameTypeEntry {
+            name: name.to_owned(),
+            template: Some(TEMPLATE.to_owned()),
+            start_countdown_seconds: 0,
+            fresh_world: false,
+            arenas,
         }
     }
 
@@ -170,6 +232,7 @@ mod tests {
                 .iter()
                 .map(|name| (GAME.to_owned(), (*name).to_owned()))
                 .collect(),
+            reusable: true,
         }
     }
 
@@ -187,6 +250,8 @@ mod tests {
     fn new_world(arena: &str) -> Allocation {
         Allocation::NewWorld {
             arena: arena.to_owned(),
+            template: TEMPLATE.to_owned(),
+            reusable: true,
         }
     }
 
@@ -258,24 +323,109 @@ mod tests {
     }
 
     #[test]
-    fn slot_count_must_equal_player_count() {
+    fn slot_count_must_cover_player_count() {
         let store = store(vec![arena("a", 4)]);
-        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, GAME, 5).unwrap_err();
         assert_eq!(
             error,
             Rejection::NoArena {
                 game_type: GAME.to_owned(),
-                player_count: 2
+                player_count: 5
             }
         );
         assert_eq!(
             error.to_string(),
-            "no complete arena for duel with 2 players"
+            "no complete arena for duel with 5 players"
         );
+        for players in [2, 4] {
+            assert_eq!(
+                allocate(&store, &mut no_worlds(), 1, GAME, players),
+                Ok(new_world("a"))
+            );
+        }
+    }
+
+    #[test]
+    fn arena_template_wins_over_the_game_type_template() {
+        let mut own = arena("own", 2);
+        own.template = Some("own_map".to_owned());
+        let store = store(vec![own]);
+        let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 4),
-            Ok(new_world("a"))
+            allocate(&store, &mut worlds, 2, GAME, 2),
+            Ok(Allocation::NewWorld {
+                arena: "own".to_owned(),
+                template: "own_map".to_owned(),
+                reusable: true,
+            })
         );
+        let mut worlds = [world("w1", "own_map", WorldReadiness::Ready, &[])];
+        assert_eq!(
+            allocate(&store, &mut worlds, 1, GAME, 2),
+            Ok(existing("w1", "own"))
+        );
+    }
+
+    #[test]
+    fn fitting_arenas_without_a_template_are_rejected_with_a_cause() {
+        let mut store = store(vec![arena("a", 2)]);
+        store.game_types[0].template = None;
+        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "game type duel has no template; run /arena template"
+        );
+    }
+
+    #[test]
+    fn the_arena_is_picked_at_random() {
+        let store = store(vec![arena("a", 2), arena("b", 2)]);
+        let picked: Vec<_> = (0..64)
+            .map(|_| allocate(&store, &mut no_worlds(), 1, GAME, 2))
+            .collect();
+        assert!(picked.contains(&Ok(new_world("a"))) && picked.contains(&Ok(new_world("b"))));
+    }
+
+    #[test]
+    fn fresh_world_game_type_never_reuses_a_world() {
+        let mut store = store(vec![arena("a", 2), arena("b", 2)]);
+        store.game_types[0].fresh_world = true;
+        let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &["a"])];
+        let Ok(Allocation::NewWorld { reusable, .. }) = allocate(&store, &mut worlds, 2, GAME, 2)
+        else {
+            panic!("expected a new world");
+        };
+        assert!(!reusable);
+        assert_eq!(
+            allocate(&store, &mut worlds, 1, GAME, 2),
+            Err(Rejection::NoCapacity)
+        );
+    }
+
+    #[test]
+    fn world_that_is_not_reusable_is_skipped() {
+        let store = store(vec![arena("a", 2)]);
+        let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &[])];
+        worlds[0].reusable = false;
+        assert_eq!(
+            allocate(&store, &mut worlds, 1, GAME, 2),
+            Err(Rejection::NoCapacity)
+        );
+    }
+
+    #[test]
+    fn spawns_are_a_random_subset_in_slot_order() {
+        let arena = arena("a", 6);
+        let mut seen = HashSet::new();
+        for _ in 0..64 {
+            let slots: Vec<u32> = pick_spawns(&arena, 3).iter().map(|s| s.slot).collect();
+            assert_eq!(slots.len(), 3);
+            assert!(slots.windows(2).all(|pair| pair[0] < pair[1]), "{slots:?}");
+            seen.extend(slots);
+        }
+        assert_eq!(seen.len(), 6, "every slot is eventually used");
+        let all: Vec<u32> = pick_spawns(&arena, 6).iter().map(|s| s.slot).collect();
+        assert_eq!(all, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -300,11 +450,7 @@ mod tests {
     #[test]
     fn game_types_sharing_a_template_share_a_world() {
         let mut store = store(vec![arena("a", 2)]);
-        store.game_types.push(GameTypeEntry {
-            name: "ffa".to_owned(),
-            template: Some(TEMPLATE.to_owned()),
-            arenas: vec![arena("a", 2)],
-        });
+        store.game_types.push(game_type("ffa", vec![arena("a", 2)]));
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &["a"])];
         // Same arena name in another game type is a different arena.
         assert_eq!(

@@ -13,11 +13,18 @@ mod store;
 mod transfer;
 mod worlds;
 
-use runtime::Incoming;
 use std::path::PathBuf;
-use steel_extension_api::{ExtensionContext, Hooks, events::EventPriority, services, stabby};
 
-/// Handlers only enqueue; the tick resolves the batch (research R8).
+use steel_extension_api::{
+    ExtensionContext, Hooks, PlayerId,
+    events::{EntityInfo, EventPriority},
+    services, stabby,
+};
+
+use runtime::Incoming;
+
+/// Handlers only enqueue; the tick resolves the batch (research R8). The freeze handlers only
+/// read the frozen set.
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.on_death(EventPriority::Monitor, |event| {
         enqueue(Incoming::Death(event.player()));
@@ -29,10 +36,57 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         enqueue(Incoming::Respawn(event.player()));
     });
     hooks.on_server_tick(service::on_tick);
+    freeze_during_start_countdown(&mut hooks);
     hooks.on_commands(commands::register)
 }
 
-fn enqueue(item: Incoming<steel_extension_api::PlayerId>) {
+/// Cancels moving out of the block, damage, block changes and every interaction of players in a
+/// start countdown. Moves fire per block, so looking around stays free.
+fn freeze_during_start_countdown(hooks: &mut Hooks<'_>) {
+    hooks.on_move_with(EventPriority::Normal, true, |event| {
+        if event.from().block() != event.to().block() && is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_damage_with(EventPriority::Normal, true, |event| {
+        let attacker: Option<EntityInfo> = event.attacker().into();
+        let involved = [Some(event.victim()), attacker];
+        if involved
+            .into_iter()
+            .flatten()
+            .filter_map(|entity| Option::<PlayerId>::from(entity.player))
+            .any(is_frozen)
+        {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_block_break_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_block_place_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_interact_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_interact_entity_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+}
+
+fn is_frozen(player: PlayerId) -> bool {
+    state::ArenaManager::get().is_ok_and(|manager| manager.is_frozen(player))
+}
+
+fn enqueue(item: Incoming<PlayerId>) {
     if let Ok(manager) = state::ArenaManager::get() {
         manager.push_incoming(item);
     }

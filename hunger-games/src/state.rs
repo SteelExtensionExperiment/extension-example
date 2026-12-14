@@ -1,0 +1,53 @@
+//! Process-wide extension state, installed once during init.
+//!
+//! Plugins cannot link the host's `SyncMutex`, so this uses `std::sync::Mutex` like the other
+//! extensions.
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+};
+
+use steel_extension_api::PlayerId;
+
+use crate::{config::Config, scan::ChestScan};
+
+pub struct HungerGames {
+    pub config: Config,
+    /// Path of `loot.toml`; held while a command loads, edits and saves it.
+    loot_file: Mutex<PathBuf>,
+    /// At most one running `/hg chests find` per player.
+    scans: Mutex<HashMap<PlayerId, ChestScan>>,
+}
+
+static HUNGER_GAMES: OnceLock<HungerGames> = OnceLock::new();
+
+impl HungerGames {
+    pub fn install(config: Config, loot_file: PathBuf) -> Result<(), String> {
+        HUNGER_GAMES
+            .set(Self {
+                config,
+                loot_file: Mutex::new(loot_file),
+                scans: Mutex::new(HashMap::new()),
+            })
+            .map_err(|_| "hungergames initialized twice".to_owned())
+    }
+
+    /// The installed state, or an error before init.
+    pub fn get() -> Result<&'static Self, String> {
+        HUNGER_GAMES
+            .get()
+            .ok_or_else(|| "hungergames is not initialized".to_owned())
+    }
+
+    pub fn loot_file(&self) -> MutexGuard<'_, PathBuf> {
+        self.loot_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Never hold this while sending messages.
+    pub fn scans(&self) -> MutexGuard<'_, HashMap<PlayerId, ChestScan>> {
+        self.scans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}

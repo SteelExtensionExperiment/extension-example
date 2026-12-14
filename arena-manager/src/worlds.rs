@@ -1,10 +1,11 @@
 //! The arena worlds: cloned per match, removed once idle, counted toward the cap until fully gone.
 //!
 //! Every world and domain operation is polled once per call; nothing blocks.
-use crate::allocator::{WorldReadiness, WorldView, idle_worlds};
-use crate::host::{Host, OperationStatus};
 use std::borrow::{Borrow, BorrowMut};
 use std::collections::HashSet;
+
+use crate::allocator::{WorldReadiness, WorldView, idle_worlds};
+use crate::host::{Host, OperationStatus};
 
 /// Prefix of world domains and key namespaces: `arena<n>`.
 const DOMAIN_PREFIX: &str = "arena";
@@ -173,13 +174,14 @@ impl<O: Copy> Worlds<O> {
     /// Clones `template` into a new world for `game_type`'s `arena` and returns its key.
     ///
     /// The world starts `Creating` with that arena reserved. A failed call changes nothing but the
-    /// counter.
+    /// counter. A world that is not `reusable` is removed once its match ends.
     pub fn request_world<H: Host<Operation = O>>(
         &mut self,
         host: &H,
         template: &str,
         game_type: &str,
         arena: &str,
+        reusable: bool,
     ) -> Result<String, String> {
         let domain = format!("{DOMAIN_PREFIX}{}", self.next_domain_id);
         self.next_domain_id += 1;
@@ -191,6 +193,7 @@ impl<O: Copy> Worlds<O> {
                 template: template.to_owned(),
                 readiness: WorldReadiness::Creating,
                 busy: HashSet::from([(game_type.to_owned(), arena.to_owned())]),
+                reusable,
             },
             domain,
             pending: Some(Pending::Clone(operation)),
@@ -270,7 +273,9 @@ mod tests {
     }
 
     fn ready_world(host: &FakeHost, worlds: &mut Worlds<Operation>) -> String {
-        let key = worlds.request_world(host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         finish_first(host, worlds, OperationStatus::Ready);
         key
     }
@@ -291,7 +296,9 @@ mod tests {
         finish_first(&host, &mut worlds, OperationStatus::Ready);
         assert!(worlds.worlds.is_empty());
 
-        let second = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let second = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         assert_eq!(second, "arena1:map");
     }
 
@@ -300,7 +307,7 @@ mod tests {
         let host = FakeHost::default();
         host.fail("clone_world", "no cloner");
         let mut worlds = Worlds::default();
-        let result = worlds.request_world(&host, TEMPLATE, GAME, ARENA);
+        let result = worlds.request_world(&host, TEMPLATE, GAME, ARENA, true);
         assert_eq!(result, Err("no cloner".to_owned()));
         assert!(worlds.worlds.is_empty());
     }
@@ -309,7 +316,9 @@ mod tests {
     fn async_clone_failure_drops_the_world() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        let key = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         let events = finish_first(&host, &mut worlds, failed("disk full"));
         assert_eq!(
             events,
@@ -326,7 +335,9 @@ mod tests {
     fn lost_clone_operation_counts_as_failed() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         host.state.borrow_mut().operations.clear();
         let events = worlds.poll(&host);
         assert!(matches!(events[..], [WorldEvent::CreateFailed { .. }]));
@@ -337,7 +348,9 @@ mod tests {
     fn clone_becomes_ready_once_finished() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        let key = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         assert_eq!(worlds.worlds[0].view.readiness, WorldReadiness::Creating);
         assert!(
             worlds.worlds[0]

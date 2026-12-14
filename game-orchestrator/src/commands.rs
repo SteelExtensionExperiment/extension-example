@@ -2,6 +2,7 @@
 //!
 
 use arena_manager_api::{MatchState, MatchesDyn as _};
+
 use steel_extension_api::{
     Commands, PlayerId, Server,
     command::{Arg, CommandBuilder, Invocation, Node, argument, literal},
@@ -13,7 +14,7 @@ use crate::{
     arena,
     host::{self, deliver},
     orchestrator::{Notice, Orchestrator},
-    store::MIN_PLAYERS,
+    store::{MIN_FILL_WAIT_SECONDS, MIN_PLAYERS},
 };
 
 const PERM_QUEUE: &str = "orchestrator.queue";
@@ -28,6 +29,8 @@ const NEEDS_PLAYER: &str = "this command needs a player";
 const ARG_GAME_TYPE: &str = "gametype";
 const ARG_NAME: &str = "name";
 const ARG_PLAYERS: &str = "players";
+const ARG_MIN_PLAYERS: &str = "min";
+const ARG_SECONDS: &str = "seconds";
 const ARG_KIT: &str = "kit";
 const ARG_HOURS: &str = "hours";
 const ARG_ID: &str = "id";
@@ -91,7 +94,7 @@ fn queue_tree() -> CommandBuilder {
         let text = host::with(|orchestrator| orchestrator.join(player, &game_type))?
             .map_err(|refusal| refusal.to_string())?;
         ctx.send_legacy(&format!("&a{text}"));
-        arena::pump(&ctx.server());
+        arena::pump(&ctx.server(), scheduler::current_tick());
         Ok(1)
     }));
     let leave = literal("leave").executes(|ctx| {
@@ -108,9 +111,10 @@ fn queue_tree() -> CommandBuilder {
         .default_access()
         .executes(|ctx| {
             let player = player_uuid(ctx)?;
+            let now = scheduler::current_tick();
             send_lines(
                 ctx,
-                &host::with(|orchestrator| orchestrator.queue_status(player))?,
+                &host::with(|orchestrator| orchestrator.queue_status(player, now))?,
             );
             Ok(1)
         })
@@ -127,11 +131,28 @@ fn gametype_tree() -> Node {
             })
         }),
     ));
-    let players = admin("players", PERM_GAMETYPE).then(game_type_arg().then(
-        argument(ARG_PLAYERS, Arg::integer(1, i32::MAX)).executes(|ctx| {
-            let (name, players) = (ctx.string(ARG_GAME_TYPE)?, players_arg(ctx)?);
-            let result = reply(ctx, |orchestrator| orchestrator.set_players(&name, players));
-            arena::pump(&ctx.server());
+    let players = admin("players", PERM_GAMETYPE).then(
+        game_type_arg().then(
+            argument(ARG_PLAYERS, Arg::integer(1, i32::MAX))
+                .executes(|ctx| run_set_players(ctx, None))
+                .then(
+                    argument(ARG_MIN_PLAYERS, Arg::integer(1, i32::MAX)).executes(|ctx| {
+                        let min = u32::try_from(ctx.integer(ARG_MIN_PLAYERS)?)
+                            .map_err(|_| format!("the minimum must be at least {MIN_PLAYERS}"))?;
+                        run_set_players(ctx, Some(min))
+                    }),
+                ),
+        ),
+    );
+    let wait = admin("wait", PERM_GAMETYPE).then(game_type_arg().then(
+        argument(ARG_SECONDS, Arg::integer(1, i32::MAX)).executes(|ctx| {
+            let name = ctx.string(ARG_GAME_TYPE)?;
+            let seconds = u32::try_from(ctx.integer(ARG_SECONDS)?)
+                .map_err(|_| format!("the wait must be at least {MIN_FILL_WAIT_SECONDS} second"))?;
+            let result = reply(ctx, |orchestrator| {
+                orchestrator.set_fill_wait(&name, seconds)
+            });
+            arena::pump(&ctx.server(), scheduler::current_tick());
             result
         }),
     ));
@@ -159,10 +180,30 @@ fn gametype_tree() -> Node {
     literal("gametype")
         .then(create)
         .then(players)
+        .then(wait)
         .then(switch("enable", true))
         .then(switch("disable", false))
         .then(remove)
         .then(list)
+}
+
+/// `/orchestrator gametype players`: saves the counts, warns when no arena of the game type has
+/// room for the maximum, and re-evaluates the queues at once.
+fn run_set_players(ctx: &Invocation<'_, '_>, min_players: Option<u32>) -> Result<i32, String> {
+    let (name, players) = (ctx.string(ARG_GAME_TYPE)?, players_arg(ctx)?);
+    let result = reply(ctx, |orchestrator| {
+        orchestrator.set_players(&name, players, min_players)
+    })?;
+    let server = ctx.server();
+    if let Ok(arena) = arena_manager_api::matches()
+        && !arena.can_host(server, name.as_str().into(), players)
+    {
+        ctx.send_legacy(&format!(
+            "&ewarning: no arena of {name} has room for {players} players"
+        ));
+    }
+    arena::pump(&server, scheduler::current_tick());
+    Ok(result)
 }
 
 /// The argument is declared with a bound of at least 1, so a smaller N reaches the rules and is

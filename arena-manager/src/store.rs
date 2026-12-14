@@ -1,8 +1,9 @@
 //! Arenas and lobby persisted in `arenas.toml`.
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 /// First spawn slot; slots are numbered from 1.
 const FIRST_SLOT: u32 = 1;
@@ -65,6 +66,9 @@ pub struct Spawn {
 pub struct Arena {
     /// Unique within the game type.
     pub name: String,
+    /// World-cloner template of this arena's map; overrides the game type's template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     #[serde(default)]
     pub spawns: Vec<Spawn>,
 }
@@ -90,11 +94,29 @@ impl Arena {
 #[serde(deny_unknown_fields)]
 pub struct GameTypeEntry {
     pub name: String,
-    /// Unset until `/arena template`.
+    /// Default for arenas without their own template. Unset until `/arena template`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Frozen countdown between placing the players and the start; 0 starts at once.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start_countdown_seconds: u32,
+    /// Every match gets a newly cloned world that is never reused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_world: bool,
     #[serde(default)]
     pub arenas: Vec<Arena>,
+}
+
+impl GameTypeEntry {
+    /// The arena's template, else the game type's.
+    pub fn template_of<'a>(&'a self, arena: &'a Arena) -> Option<&'a str> {
+        arena.template.as_deref().or(self.template.as_deref())
+    }
+}
+
+/// `skip_serializing_if` passes a reference.
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Contents of `arenas.toml`.
@@ -216,12 +238,15 @@ impl ArenaStore {
                 self.game_types.push(GameTypeEntry {
                     name: game_type.to_owned(),
                     template: None,
+                    start_countdown_seconds: 0,
+                    fresh_world: false,
                     arenas: Vec::new(),
                 });
                 self.game_types.len() - 1
             });
         self.game_types[index].arenas.push(Arena {
             name: arena.to_owned(),
+            template: None,
             spawns: Vec::new(),
         });
         Ok(())
@@ -262,13 +287,35 @@ impl ArenaStore {
         Ok(())
     }
 
-    pub fn set_template(&mut self, game_type: &str, template: &str) -> Result<(), String> {
-        let entry = self
-            .game_types
+    fn game_type_mut(&mut self, game_type: &str) -> Result<&mut GameTypeEntry, String> {
+        self.game_types
             .iter_mut()
             .find(|entry| entry.name == game_type)
-            .ok_or_else(|| format!("unknown game type {game_type}"))?;
-        entry.template = Some(template.to_owned());
+            .ok_or_else(|| format!("unknown game type {game_type}"))
+    }
+
+    /// Sets the game type's default template, or `arena`'s own one.
+    pub fn set_template(
+        &mut self,
+        game_type: &str,
+        template: &str,
+        arena: Option<&str>,
+    ) -> Result<(), String> {
+        let slot = match arena {
+            Some(arena) => &mut self.arena_mut(game_type, arena)?.template,
+            None => &mut self.game_type_mut(game_type)?.template,
+        };
+        *slot = Some(template.to_owned());
+        Ok(())
+    }
+
+    pub fn set_start_countdown(&mut self, game_type: &str, seconds: u32) -> Result<(), String> {
+        self.game_type_mut(game_type)?.start_countdown_seconds = seconds;
+        Ok(())
+    }
+
+    pub fn set_fresh_world(&mut self, game_type: &str, fresh_world: bool) -> Result<(), String> {
+        self.game_type_mut(game_type)?.fresh_world = fresh_world;
         Ok(())
     }
 
@@ -279,8 +326,9 @@ impl ArenaStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::path::PathBuf;
+
+    use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("arena-manager-{name}-{}", std::process::id()));
@@ -321,7 +369,10 @@ mod tests {
         let mut store = arena_with_slots(&[2, 1])?;
         store.create_arena("skywars", "south")?;
         store.create_arena("spleef", "pit")?;
-        store.set_template("skywars", "skywars_a")?;
+        store.set_template("skywars", "skywars_a", None)?;
+        store.set_template("skywars", "north_map", Some("north"))?;
+        store.set_start_countdown("skywars", 5)?;
+        store.set_fresh_world("skywars", true)?;
         store.set_lobby(Lobby {
             world: "lobby:main".into(),
             x: 0.5,

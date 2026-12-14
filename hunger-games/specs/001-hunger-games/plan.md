@@ -1,6 +1,6 @@
 # Implementation Plan: Hunger Games extension
 
-**Branch**: `ext/hunger-games` (not created) | **Date**: 2026-12-12 | **Status**: plan only, open items below
+**Branch**: `ext/hunger-games` (not created) | **Date**: 2026-12-12, revised 2026-12-14 (Steel loot tables, assigned at setup) | **Status**: extension-side part built 2026-12-14 (see "Implementation status"); registration and chest assignment wait for host spec 008
 
 **Input**: "A hunger games extension. 2-4 maps uploaded as templates, each with 4 to unlimited spawn
 points. A countdown before players can move, with a timer that can be changed at runtime. Chests on the
@@ -18,15 +18,19 @@ Hunger games is a **game type** run by the existing chain. Almost everything alr
 | --- | --- | --- |
 | Map templates in RAM, one clone per match | world-cloner | none: one `[[templates]]` entry per map |
 | Queue, kit (empty survival kit), match request | game-orchestrator | **yes**: G1 (min/max players, fill wait) |
-| Spawns, placing players, deaths, winner, lobby, cleanup | arena-manager | **yes**: A1-A5 below |
+| Spawns, placing players, deaths, winner, lobby, cleanup | arena-manager | **yes**: A1-A4 below |
 | Wins/losses board for `hungergames` | stats-visualizer | none required (O6) |
-| Chest positions per map, loot tables, filling chests per match | **hunger-games (new)** | new crate |
+| Extensions register new loot tables and extend existing ones; get/set a chest's loot table | **host** | **yes**: spec 008 (B2, B3) |
+| Hunger-games loot tables, setup commands to find chests and assign tables | **hunger-games (new)** | new crate |
 | Pre-game countdown and freeze | arena-manager (A3) | generic, usable by every game type |
 
-The new `hunger-games` extension stays small: it owns the chest list per map and the loot tables, and
-when arena-manager reports that a match world is ready it sets a loot table and a fresh random seed on
-every chest of that map. Vanilla's lazy container loot then generates the contents when a player opens
-the chest (`RandomizableContainer` in `steel-core/src/block_entity/randomizable_container.rs`).
+Chest loot works exactly like vanilla structure chests. During map setup the admin assigns a loot table to
+every chest with `/hg chests ...`; the chest stores it (`LootTable`, seed 0) and the map is saved and copied
+into the template folder. Every match clones the template (A4), and a chest rolls its contents the first
+time a player opens it (`RandomizableContainer::unpack_loot_table`,
+`steel-core/src/block_entity/randomizable_container.rs`). Seed 0 draws from the world's live loot random,
+which every world seeds with `rand::random()` (`steel-core/src/world/mod.rs:488`), so the same chest gets
+different contents in every match. The extension does no work while a match runs.
 
 ## Blockers
 
@@ -34,28 +38,24 @@ the chest (`RandomizableContainer` in `steel-core/src/block_entity/randomizable_
 reader (`specs/005-world-templates/research.md:39-46`). The user converts maps with their own converter
 into Steel format; nothing to build here.
 
-**B2 – Custom loot tables.** `LOOT_TABLES` is frozen with vanilla tables only
-(`steel-core/src/loot/table_registry.rs:9-16`, TODO "Allow loot table customization"). The user is merging
-loot-table work; this plan assumes an extension can register a typed table such as
-`hungergames:chest/normal`. The exact registration API is unknown until merged: re-check then, do not guess.
+**B2/B3 – Host spec `008-extension-loot` (approved 2026-12-14, `specs/008-extension-loot/`).** Loot works on master for
+all vanilla tables; what is missing is for extensions: registering new tables, appending pools to any table
+(`ContentRegistry::register_loot_table`, `add_loot_pools`, pre-init, restart to apply), and reading/setting a
+chest's pending loot (`World::container_loot`, `set_container_loot`, loaded chunks only). Phase 1 supports
+every kind the 58 vanilla chest tables use, with one shared runtime implementation per kind. Hunger games
+depends on: registration with `random_sequence: None`, `loot_table` entries (chooser tables), and the two
+`World` bindings. Per extension rules the hunger-games stream records this and stops; the host stream builds
+spec 008.
 
-**B3 – Host gap: setting a container's loot table from an extension.** The extension API has no call for
-it (checked `steel-extension-api/src/worlds.rs`, `runtime/bindings.rs`, `fill.rs`). Proposed host spec
-`008-container-loot` (next free number after 007):
-
-```rust
-// World<'_> (steel-extension-api/src/worlds.rs)
-/// Sets pending loot on the randomizable container at `pos`; contents are generated when opened.
-pub fn set_container_loot(&self, pos: BlockPos, table: Str<'_>, seed: i64) -> ApiResult<()>;
-```
-
-Host side: look up the block entity, require `RandomizableContainer`, call `set_loot_table(Some(SeededContainerLoot::new(table, seed)))`.
-Errors: no block entity, not randomizable, unknown table. Must load the chunk or refuse if unloaded (decide in the spec).
-Per extension rules the hunger-games stream records this gap and stops; the host stream builds it.
+**B4 – Vanilla source location (resolved).** The workspace targets `+mc26.3` (`Cargo.toml`). The repo's
+`minecraft-src/` does not exist; the 26.3 source is at `~/minecraft/minecraft_26.3/` and is the reference
+for spec 008. Checked there: seed 0 with a `random_sequence` uses the server's named sequence, otherwise
+`level.getRandom()` (`LootContext.java:122-142`); `RandomizableContainer.unpackLootTable` fills with
+`getLootTableSeed()` on open.
 
 ## Changes to existing extensions
 
-A1-A5 are arena-manager tasks, G1 is a game-orchestrator task.
+A1-A4 are arena-manager tasks, G1 is a game-orchestrator task.
 
 **G1 – Exact or min/max player count with a fill wait (game-orchestrator).** The user asked for this in
 arena-manager, but arena-manager has no queue by design (its D7: it accepts or refuses a request, the
@@ -107,7 +107,8 @@ default 0 (= today's behavior), set at runtime by `/arena countdown <gametype> <
 (`matches.rs`): `Starting -(all placed)-> Countdown { remaining_ticks } -> Running`. During `Countdown`:
 - title each second with the remaining seconds;
 - `MoveEvent` that leaves the block is cancelled for the match's players (the event fires per block, so
-  looking around is free); damage, block break and block place are cancelled for them;
+  looking around is free); damage, block break, block place, block/item interaction (`InteractEvent`,
+  which covers opening chests) and entity interaction (`InteractEntityEvent`) are cancelled for them;
 - a quit or death counts as **Lost** and the match continues (not cancelled, unlike `Starting`); if one
   or zero players remain it ends as in `Running`.
 
@@ -120,75 +121,102 @@ looted, damaged map. New per game type flag `fresh_world` in `arenas.toml` (defa
 behavior), set by `/arena freshworld <gametype> <true|false>` (`arena.template`). For such a game type
 every match gets a newly cloned world: the allocator never returns `Allocation::Existing`, and the world is
 marked used on release so it is only removed, never reallocated. Other game types keep sharing worlds
-(decided, O3). A new match therefore always starts with a clean map and gets a new loot roll through A5.
-
-**A5 – Action when a match world is ready.** New hook action in `arena-manager-api` (additive, new tag,
-existing types unchanged; approved, O8):
-
-```rust
-/// Emitted once when the arena world of a match is ready, before players are placed.
-pub struct MatchPrepared { pub id: MatchId, pub game_type: ApiString, pub arena: ApiString, pub world: ApiString }
-impl Action for MatchPrepared { const TAG: &'static str = "arena-manager:match_prepared/v1"; }
-```
-
-Emitted at `Preparing -> Starting`, after locks are released. 
+(decided, O3). A new match therefore always starts with a clean map, and its chests roll new loot when opened.
 
 ## New extension: `hunger-games`
 
-No contract crate (nobody consumes it). `soft_depends: ["arena-manager"]`; listens to `MatchPrepared`
-(no dependency needed for listening).
+No contract crate (nobody consumes it), no dependencies, no runtime work during matches. It registers its
+loot tables at startup and provides the setup commands.
 
-### Data: `extensions/hunger-games/maps.toml` (written by commands)
+### Data: `extensions/hungergames/loot.toml` (written by commands, may be edited by hand)
+
+Read once at startup and turned into loot table registrations (B2), so edits apply after a restart (O9).
+Table keys are `hungergames:<name>`. Same shape as vanilla tables:
 
 ```toml
-[[maps]]
-game_type = "hungergames"
-arena = "forest"                         # arena-manager arena = one map
-default_table = "hungergames:chest/normal"
+[[tables]]
+name = "normal"                       # registered as hungergames:normal
 
-[[maps.chests]]
-x = 10
-y = 64
-z = -3
-table = "hungergames:chest/center"       # optional, overrides default_table
+[[tables.pools]]
+rolls = [4, 8]                        # uniform, inclusive; a single number = constant
+[[tables.pools.entries]]
+weight = 10
+item = { item = "minecraft:arrow" }
+modifiers = [{ type = "set_count", count = [1, 3] }]
+[[tables.pools.entries]]
+weight = 2
+item = { item = "minecraft:iron_sword" }
+modifiers = [{ type = "enchant_randomly" }, { type = "set_damage", damage = [0.5, 1.0] }]
+
+[[tables]]
+name = "random"                       # one table per chest, picked when the chest is opened
+[[tables.pools]]
+rolls = 1
+entries = [
+  { loot_table = "hungergames:normal", weight = 60 },
+  { loot_table = "hungergames:good",   weight = 25 },
+  { loot_table = "hungergames:rare",   weight = 10 },
+  { loot_table = "hungergames:food",   weight = 5 },
+]
+
+[[extend]]                            # appended to an existing table (vanilla or other extension)
+table = "minecraft:chests/simple_dungeon"
+[[extend.pools]]
+rolls = 1
+entries = [{ weight = 1, item = { item = "minecraft:golden_apple" } }]
 ```
 
-Config `config.toml`: `scan_blocks_per_tick` (default chosen at implementation, bounded so a scan
-never stalls a tick). No other keys.
+`item` is a serialized `ItemSpec`. With 4-5 tables, assign a chooser table such as `hungergames:random` to
+ordinary chests so every chest picks its table anew in every match, and a fixed table (for example
+`hungergames:center`) to special chests. Validation happens in the host at registration (B2 point 5); the
+extension only checks that the file parses and that table names are unique.
+
+Config `config.toml`: `scan_blocks_per_tick` (default chosen at implementation, bounded so a scan never
+stalls a tick). No other keys.
 
 ### Commands (each with its own permission node)
 
+Chest commands work on the world the admin stands in.
+
 | Command | Permission | Effect |
 | --- | --- | --- |
-| `/hg chests scan <gametype> <arena> <x1> <y1> <z1> <x2> <y2> <z2>` | `hungergames.setup` | Run inside a clone of the map. Scans the box over several ticks with `Server::block` + `block_key`, stores every `chest`, `trapped_chest` and `barrel` (the containers Steel's `RandomizableContainer` supports today). |
-| `/hg chests list <gametype> <arena>` | `hungergames.setup` | Count and positions. |
-| `/hg chests table <gametype> <arena> <table> [x y z]` | `hungergames.setup` | Default table of the map, or one chest's override. Validated against the loot registry (B2). |
-| `/hg chests clear <gametype> <arena>` | `hungergames.setup` | Forget the chests of a map. |
+| `/hg chests find <x1> <y1> <z1> <x2> <y2> <z2>` | `hungergames.setup` | Scans the box over several ticks (`Server::block` + `block_key`) for `chest`, `trapped_chest` and `barrel` (trapped chest support is unverified, spec 008 R8). Lists each with position and assigned table (`container_loot`), then a count: total, assigned, unassigned, non-empty. |
+| `/hg chests set <table> <x> <y> <z>` | `hungergames.setup` | Assigns `table` (seed 0) to one chest. |
+| `/hg chests set <table> here` | `hungergames.setup` | Arms a selection: the admin's next right-click on a chest (`InteractEvent::pos`, click cancelled) assigns it. Expires after 30 s. No look-at API exists, so the click picks the chest. |
+| `/hg chests setall <table> <x1> <y1> <z1> <x2> <y2> <z2> [unassigned]` | `hungergames.setup` | Assigns `table` to every chest found in the box; with `unassigned` only to chests without a table. |
+| `/hg chests clear <x> <y> <z> \| here` | `hungergames.setup` | Removes the table from one chest. |
+| `/hg loot create <table>` | `hungergames.loot` | New table with one empty pool. |
+| `/hg loot delete <table>` | `hungergames.loot` | Removes the table from `loot.toml`. |
+| `/hg loot rolls <table> <pool> <min> <max>` | `hungergames.loot` | Rolls of a pool. |
+| `/hg loot pool add <table>` / `pool remove <table> <pool>` | `hungergames.loot` | Pools of a table. |
+| `/hg loot add <table> <pool> <weight> <min_count> <max_count>` | `hungergames.loot` | Adds the item in the admin's main hand (name, lore, enchantments kept) via `held_slot` + `slot`, with `set_count`. |
+| `/hg loot addtable <table> <pool> <weight> <other_table>` | `hungergames.loot` | Adds a `loot_table` entry (chooser tables). |
+| `/hg loot remove <table> <pool> <index>` | `hungergames.loot` | Index as shown by `list`. |
+| `/hg loot list <table>` | `hungergames.loot` | Pools and entries with index, weight, count range, chance per pick. |
 
-### Runtime
-
-1. `MatchPrepared` for a game type/arena in `maps.toml` → queue the work (handler only enqueues).
-2. Next tick: for each chest `world.set_container_loot(pos, table, seed)` with a fresh random `i64` per
-   chest (stdlib `RandomState`). Same table, different seed → different contents every game and every
-   chest, which is what "not each map identical" needs. Log and continue on a per-chest error.
-3. Template chests must be empty: lazy loot fills into the existing container. `scan` warns about
-   non-empty chests if the host can tell (otherwise documented in the README).
-
-### Loot tables
-
-Defined by this extension once B2 lands: `hungergames:chest/normal` and `hungergames:chest/center`
-(names are a proposal). Contents are game design, given by the user, not invented here.
+Loot commands edit `loot.toml` only and take effect after a restart (O9). Other item modifiers and
+`[[extend]]` blocks are edited by hand. `set`/`setall` warn when the table has a `random_sequence` (every vanilla chest table has
+one): with seed 0 it draws from the named sequence. Vanilla keeps one server-wide sequence that advances
+across games, but each Steel clone gets fresh sequences from its seed (`RandomSequences::new(request.seed)`,
+`steel-core/src/server/temporary/mod.rs:94`), so the same chest opened in the same order can give the same
+items in every match. Wrapping a vanilla table in a `hungergames:` table (a `loot_table` entry) avoids this,
+because the nested table uses the outer table's live random.
+Lazy loot fills into the existing container, so `find` reports non-empty chests.
 
 ## Setup flow (admin, once per map)
 
-1. Convert the map to Steel format, copy it into `extensions/world-cloner/templates/<map>/`, add a
-   `[[templates]]` entry.
-2. `/orchestrator gametype create hungergames 24`, `/orchestrator gametype players hungergames 24 4` (G1), save an empty survival kit with `/orchestrator kit save`.
-3. Per map: `/arena create hungergames <map>`, `/arena template hungergames <map> <map>` (A1),
+1. Convert the map to Steel format and load it as a normal, saved world (not a RAM clone, which is never
+   saved).
+2. Write the loot tables (`/hg loot ...` or `loot.toml`), restart.
+3. In the map: `/hg chests find <box>` to see all chests, `/hg chests setall hungergames:random <box>`, then
+   `/hg chests set hungergames:center here` for special chests. `find` again until no chest is unassigned.
+4. Save the world, copy it into `extensions/world-cloner/templates/<map>/`, add a `[[templates]]` entry.
+5. `/orchestrator gametype create hungergames 24`, `/orchestrator gametype players hungergames 24 4` (G1),
+   save an empty survival kit with `/orchestrator kit save`.
+6. Per map: `/arena create hungergames <map>`, `/arena template hungergames <map> <map>` (A1),
    `/arena spawn set ...` for every pod, `/arena countdown hungergames 20` (A3),
    `/arena freshworld hungergames true` (A4).
-4. Per map: `/worldcloner clone <map> setup:<map> new`, stand in it, `/hg chests scan hungergames <map> ...`.
-5. Stats board: `/statsboard place hg hungergames`.
+7. Stats board: `/statsboard place hg hungergames`.
 
 ## Decisions
 
@@ -198,27 +226,60 @@ Defined by this extension once B2 lands: `hungergames:chest/normal` and `hungerg
 | O2 | Exact count or min..max per game type; when min is reached players get 20 s more (`fill_wait_seconds`, default 20) before the round starts (G1). |
 | O3 | Only hunger games needs a new world per match: per game type flag `fresh_world` (A4). |
 | O4 | Countdown is reported as `MatchState::Starting`; no ABI change (A3). |
-| O5 | No chest refill during a match. Every match runs on a fresh clone (A4) with a new loot roll (A5). No border or deathmatch. |
+| O5 | No chest refill during a match. Every match runs on a fresh clone (A4); chests roll new loot when opened. No border or deathmatch. |
 | O6 | Stats board counts wins and losses only; stats-visualizer unchanged. |
 | O7 | Dead players return to the lobby (arena-manager today). |
-| O8 | A5 `MatchPrepared` approved as an additive change to `arena-manager-api`. |
+| O8 | A5 `MatchPrepared` (approved earlier) is dropped: loot is assigned at setup, so nothing needs to run when a match world is ready. |
+| O9 | Hunger games uses Steel's loot tables with lazy, vanilla-style fill. Extensions can register new loot tables and extend any table (vanilla or extension) at startup; loot changes need a restart. |
+| O10 | Loot `set_count` is capped at 64. |
+| O11 | During the countdown players cannot interact with anything (blocks, items, containers, entities). |
+| O12 | Chests can be picked by right-click (`here`). Hand edits to `loot.toml` need a server restart. |
+| O13 | Extension loot tables support everything Steel already compiles for vanilla tables, through shared runtime helpers (no second implementation); extending = appending pools. Randomness per chest and match comes from seed 0 plus chooser tables. |
+| O14 | Loot tables are assigned at setup and stored in the template; chests roll when opened, like vanilla. No runtime chest work, so unloaded chunks only matter at setup (refused). |
 
-Still open: B2 (loot-table registration API, after the user's merge) and B3 (host spec 008).
+Nothing open. Hunger-games loot work waits for host spec 008 to be implemented.
 
 ## Order
 
-1. Host 008 container loot (B3) and the loot merge (B2) – host streams.
-2. arena-manager A1, A2, A4 (independent), then A3, then A5. game-orchestrator G1 in parallel (needs A2
-   for counts below the spawn count).
-3. hunger-games: `maps.toml` + commands + scan (needs only existing API), then fill on `MatchPrepared`
-   (needs B2, B3, A5).
-4. Manual check: two maps, 4+ spawns each, 3 players queued: random map, countdown freezes, chests differ
-   between two games of the same map, winner on the board.
+1. Host spec 008 extension loot (B2, B3) – host stream.
+2. arena-manager A1, A2, A4 (independent), then A3. game-orchestrator G1 in parallel (needs A2 for counts
+   below the spawn count).
+3. hunger-games: `loot.toml` editing and the `find` scan (need only existing API), then registration
+   (needs B2) and `set`/`setall`/`clear` (needs B3).
+4. Manual check: two maps, 4+ spawns each, 3 players queued: random map, countdown freezes, the same chest
+   has different contents in two games of the same map, winner on the board.
+
+## Implementation status
+
+Built in `extension-example/hunger-games/` against the existing API only: crate skeleton, `config.toml`
+(`scan_blocks_per_tick`, default 4096, at most 65536), `loot.toml` model with load, checks (parses, unique
+table names, one target per entry) and save, every `/hg loot` command (reply says changes apply after a
+restart), `/hg chests find <from> <to>` over several ticks (position and block per container, then the
+count), and the `here` selection (`src/selection.rs`, 30 s, click cancelled) without a command using it.
+
+`loot.toml` currently accepts entries `item` / `loot_table`, numbers constant / `[min, max]`, and the
+modifiers `set_count`, `set_damage`, `enchant_randomly` (no options). Other spec 008 kinds (`empty`, quality,
+bonus rolls, conditions, the other modifiers) fail to parse for now; with the spec 008 conversion the file
+exposes every phase 1 kind (O13: as many as possible).
+
+### Platform gaps / waiting on host spec 008
+
+- **Registration at startup**: `hooks.on_content` with `register_loot_table` / `add_loot_pools`, and the
+  `LootFile` → `LootTableSpec` conversion (`param_set = "minecraft:chest"`, `random_sequence: None`).
+  Namespace (decided 2026-12-14): the extension id is `hungergames`, so `hungergames:` keys satisfy D11.
+- **`/hg chests set|setall|clear`** (`World::set_container_loot`), including wiring the `here` selection
+  to `set` and `clear`.
+- **`find`'s table and non-empty columns** and the assigned/unassigned counts (`World::container_loot`).
 
 ## Testing
 
 Unit tests beside the code, as in arena-manager: allocator (template per arena, `>=` slots, used worlds
-skipped), state machine (countdown ticks, quit during countdown is a loss and the match goes on),
-`maps.toml` validation. Orchestrator G1: timer starts at min, max forms at once, drop below min cancels,
-late joiner does not reset, exact mode unchanged. hunger-games: scan box iteration split across ticks, table override resolution.
+skipped), state machine (countdown ticks, quit during countdown is a loss and the match goes on).
+Orchestrator G1: timer starts at min, max forms at once, drop below min cancels, late joiner does not reset,
+exact mode unchanged. hunger-games: scan box iteration split across ticks, `loot.toml` → `LootTableSpec`
+conversion. Host spec 008: the same table given as vanilla JSON (compiled) and as `LootTableSpec` (evaluated)
+produces identical items for the same seed; pool algorithm against vanilla (rolls, bonus rolls, weight with quality and
+luck), `loot_table` entries share the context random, appended pools run after the table's own, each
+modifier against its vanilla counterpart, validation errors (unknown item, cycle), seed 0 on a table without
+`random_sequence` rolls differently in two fresh worlds.
 No tests restating constants.

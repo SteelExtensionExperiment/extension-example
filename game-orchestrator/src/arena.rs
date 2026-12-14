@@ -2,23 +2,35 @@
 //! the handling of rejections. Runs on the tick thread; nothing here waits.
 
 use arena_manager_api::{MatchesDyn as _, PlayerEntry, StartRequest};
+
 use steel_extension_api::{Server, log, players::Uuid, scheduler};
 
-use crate::host::{self, deliver, tell};
+use crate::host::{self, deliver, show_countdown, tell};
 
 /// Arena-manager rejects a request for capacity with this text (its spec D7). The contract has no
 /// typed cause, so the retry decision depends on this wording.
 const CAPACITY_REJECTION: &str = "no capacity";
 
-/// Forms matches from every full queue and submits them in game type order.
-pub(crate) fn pump(server: &Server<'_>) {
-    let formed = match host::with(crate::orchestrator::Orchestrator::form_requests) {
-        Ok(formed) => formed,
+/// Server tick: applies the queue size rules and counts fill waits down.
+pub(crate) fn tick(server: &Server<'_>, tick: u64) {
+    pump(server, tick);
+    match host::with(|orchestrator| orchestrator.countdown(tick)) {
+        Ok(titles) => show_countdown(server, titles),
+        Err(error) => log::error(error),
+    }
+}
+
+/// Applies the queue size rules at tick `now`, tells players about fill waits and submits the
+/// formed matches in game type order.
+pub(crate) fn pump(server: &Server<'_>, now: u64) {
+    let (formed, notices) = match host::with(|orchestrator| orchestrator.form_requests(now)) {
+        Ok(result) => result,
         Err(error) => {
             log::error(error);
             return;
         }
     };
+    deliver(server, notices);
     for request in formed {
         submit(server, &request.game_type, request.players);
     }

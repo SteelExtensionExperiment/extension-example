@@ -9,7 +9,9 @@ One `/arena` tree registered with `CommandBuilder` (pattern: `extension-example/
 | `/arena spawn set <gametype> <arena> <slot>` | `arena.spawn` | Stores the sender's current position, yaw and pitch as spawn `<slot>` (1 or higher), replacing an earlier one. Player only. |
 | `/arena spawn remove <gametype> <arena> <slot>` | `arena.spawn` | Removes that slot. |
 | `/arena spawn list <gametype> <arena>` | `arena.list` | Lists slots and positions. |
-| `/arena template <gametype> <template>` | `arena.template` | Sets the world-cloner template the game type clones (O6, confirm). |
+| `/arena template <gametype> <template> [arena]` | `arena.template` | Sets the world-cloner template the game type clones, or with `[arena]` that arena's own template, which wins over the game type's (hunger-games A1). |
+| `/arena countdown <gametype> <seconds>` | `arena.countdown` | Frozen start countdown for the next matches; 0 turns it off (hunger-games A3). |
+| `/arena freshworld <gametype> <true\|false>` | `arena.template` | Whether every match gets a newly cloned world that is never reused (hunger-games A4). |
 | `/arena list` | `arena.list` | Lists game types, arenas, slot count and complete or incomplete. |
 | `/arena lobby set <gamemode>` | `arena.lobby` | Stores the sender's position, world and the game mode players get when they return. Player only. |
 | `/arena matches` | `arena.matches` | Lists current matches (id, game type, arena, world, state, players alive). |
@@ -30,4 +32,5 @@ One `/arena` tree registered with `CommandBuilder` (pattern: `extension-example/
 | Arena in use | `arena <gametype>/<arena> has a running match` |
 | Non-player runs `spawn set` or `lobby set` | `this command needs a player` |
 | Unknown template **(O6)** | `unknown template <name>` |
+| Unknown game type (`countdown`, `freshworld`, `template` without arena) | `unknown game type <gametype>` |
 | Missing permission | The host's standard denial. |

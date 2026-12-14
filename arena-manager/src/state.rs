@@ -2,17 +2,21 @@
 //!
 //! Handlers run on several threads, so the store sits behind a mutex. Plugins cannot link the
 //! host's `SyncMutex`, so this uses `std::sync::Mutex` like the other extensions.
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError, RwLock},
+};
+
+use minigame_api::lifecycle::DynLifecycle;
+
+use steel_extension_api::{Operation, PlayerId};
+
 use crate::{
     config::Config,
     runtime::{Incoming, Runtime},
     store::ArenaStore,
 };
-use minigame_api::lifecycle::DynLifecycle;
-use std::{
-    path::PathBuf,
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
-};
-use steel_extension_api::{Operation, PlayerId};
 
 /// File inside the data directory holding the arenas and the lobby.
 pub const ARENAS_FILE: &str = "arenas.toml";
@@ -25,6 +29,9 @@ pub struct ArenaManager {
     runtime: Mutex<Runtime<PlayerId, Operation>>,
     /// Deaths, quits and respawns seen by handlers, resolved on the next tick (research R8).
     incoming: Mutex<Vec<Incoming<PlayerId>>>,
+    /// Players in a start countdown, copied from the runtime after each tick so event handlers
+    /// never lock the runtime.
+    frozen: RwLock<HashSet<PlayerId>>,
     arenas_path: PathBuf,
 }
 
@@ -45,6 +52,7 @@ impl ArenaManager {
                 store: Mutex::new(store),
                 runtime: Mutex::new(Runtime::default()),
                 incoming: Mutex::new(Vec::new()),
+                frozen: RwLock::new(HashSet::new()),
                 arenas_path: data_directory.join(ARENAS_FILE),
             })
             .map_err(|_| "arena-manager initialized twice".to_owned())
@@ -71,6 +79,18 @@ impl ArenaManager {
 
     pub fn take_incoming(&self) -> Vec<Incoming<PlayerId>> {
         std::mem::take(&mut *self.incoming.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set_frozen(&self, players: HashSet<PlayerId>) {
+        *self.frozen.write().unwrap_or_else(PoisonError::into_inner) = players;
+    }
+
+    /// Whether `player` is frozen by a start countdown.
+    pub fn is_frozen(&self, player: PlayerId) -> bool {
+        self.frozen
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&player)
     }
 
     /// Never hold this while calling the server.

@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use arena_manager_api::{MatchFailed, MatchFinished};
 use game_orchestrator_api::{DynGames, GAMES};
+
 use steel_extension_api::{
     ExtensionContext, Hooks,
     events::{EventPriority, Hand, InteractAction, SignChangeEvent},
@@ -40,6 +41,7 @@ const SIGN_KEY_SUFFIX: &str = "_sign";
 
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.on_commands(commands::register)?;
+    hooks.on_server_tick(arena::tick);
     hooks.on_quit(EventPriority::Monitor, |event| {
         let player = event.player().uuid();
         match host::with(|orchestrator| orchestrator.quit(player)) {
@@ -79,7 +81,7 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         match result {
             Ok(text) => {
                 host::tell(&server, player, &format!("&a{text}"));
-                arena::pump(&server);
+                arena::pump(&server, steel_extension_api::scheduler::current_tick());
             }
             Err(text) => host::tell(&server, player, &format!("&c{text}")),
         }

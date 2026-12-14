@@ -35,6 +35,14 @@ Arenas and the lobby are stored in `arenas.toml` in the extension data directory
 the commands (write to a temporary file, then rename). A corrupt file stops the extension from
 starting, with the file and cause in the message.
 
+Per game type, `arenas.toml` also holds (all optional, set by commands):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `template` | none | World-cloner template its arenas clone, unless an arena has its own `template`. |
+| `start_countdown_seconds` | 0 | Frozen countdown after every player is placed; 0 starts at once. |
+| `fresh_world` | false | Every match gets a newly cloned world, removed after the match and never reused. |
+
 ## Commands
 
 Each subcommand has its own permission node; without it the command is denied.
@@ -46,7 +54,9 @@ Each subcommand has its own permission node; without it the command is denied.
 | `/arena spawn set <gametype> <arena> <slot>` (player only) | `arena.spawn` |
 | `/arena spawn remove <gametype> <arena> <slot>` | `arena.spawn` |
 | `/arena spawn list <gametype> <arena>` | `arena.list` |
-| `/arena template <gametype> <template>` | `arena.template` |
+| `/arena template <gametype> <template> [arena]` | `arena.template` |
+| `/arena countdown <gametype> <seconds>` | `arena.countdown` |
+| `/arena freshworld <gametype> <true\|false>` | `arena.template` |
 | `/arena list` | `arena.list` |
 | `/arena matches` | `arena.matches` |
 | `/arena lobby set <survival\|creative\|adventure\|spectator>` (player only) | `arena.lobby` |
@@ -54,7 +64,15 @@ Each subcommand has its own permission node; without it the command is denied.
 Spawns are stored as coordinates only, without a world key: stand in a copy of the map when you set
 them. An arena is complete with contiguous slots 1..N, N at least 2. `/arena remove` refuses an arena with a
 running match and `/arena matches` lists matches (`arena.matches`). `/arena template` checks the name
-against the `world-cloner` templates. `/arena create` creates the game type when it is new.
+against the `world-cloner` templates; with an arena it sets that arena's map, which wins over the game
+type's template. `/arena create` creates the game type when it is new. `countdown` and `freshworld`
+apply from the next match.
+
+A match is placed in a random complete arena with at least as many spawns as players; players get a
+random subset of its spawns, in slot order. During a start countdown the match is reported as
+`Starting`, players see a title each second and cannot leave their block, take or deal damage, break
+or place blocks or interact with blocks, items or entities. A death or quit during the countdown is a
+loss and the match goes on; with one player or none left it ends as a running match would.
 
 ## Caller rules (service `arena-manager:match/v1`)
 
@@ -62,4 +80,4 @@ against the `world-cloner` templates. `/arena create` creates the game type when
 - Emit `MatchFinished` / `MatchFailed` only after releasing every lock.
 - Arena-manager polls its `world-cloner` `Operation`s on later ticks; callers never see them.
 - A capacity rejection is retried by the caller; arena-manager has no queue.
-- Requires a lobby (`/arena lobby set`), a template per game type and a Ready template.
+- Requires a lobby (`/arena lobby set`), a template per arena or game type and a Ready template.

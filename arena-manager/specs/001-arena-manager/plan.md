@@ -142,3 +142,43 @@ world-cloner and a template):
 - The quickstart manual check.
 
 Server tick rate is a private constant (20) in `runtime.rs`.
+
+## Hunger-games changes A1-A4 (2026-12-14)
+
+From `../../../hunger-games/specs/001-hunger-games/plan.md` ("Changes to existing extensions"). A5 is
+dropped (O8). `arena-manager-api` is unchanged (O4).
+
+- **A1** `Arena.template` (optional) wins over `GameTypeEntry.template` (`GameTypeEntry::template_of`).
+  The allocator matches reusable worlds and clones on the effective template; `Allocation::NewWorld`
+  carries it. Fitting arenas without any template are skipped; if none has one the request is
+  rejected with `game type <x> has no template; run /arena template`, so one unconfigured arena never
+  makes requests fail at random. `/arena template <gametype> <template> [arena]`.
+- **A2** Arenas with `slot_count() >= players` fit (`allocate`, `can_host`). Candidates are shuffled
+  with `std::hash::RandomState`; a free arena in a reusable Ready world is still preferred over a new
+  world (as before), otherwise the first shuffled candidate gets a new world. `pick_spawns` takes a
+  random subset of the slots in slot order, so exact-size arenas place players as before.
+- **A3** `start_countdown_seconds` per game type, `/arena countdown` (`arena.countdown`), read when the
+  match is requested. `State::Countdown { remaining_ticks }` between `Starting` and `Running`;
+  `Effect::StartCountdown` titles every remaining player at the start of each second. Deaths and quits
+  resolve as in `Running`. The runtime publishes the frozen players after each tick
+  (`ArenaManager::set_frozen`), and the move, damage (victim or attacker), block break, block place,
+  `InteractEvent` and `InteractEntityEvent` handlers only read that set, so no handler locks the
+  runtime. A move is cancelled only when the block changes.
+- **A4** `fresh_world` per game type, `/arena freshworld` (`arena.template`). Such a game type never
+  gets `Allocation::Existing`. Its world is created with `WorldView.reusable = false`, so it is never
+  allocated again and is removed by the normal idle cleanup. Deviation from the hunger-games plan
+  wording ("marked used on release"): the mark is set at creation, which also keeps matches of other
+  game types sharing the template out of the world while it runs; the outcome (only removed, never
+  reallocated) is the same.
+
+Tests: allocator (`>=` slots, arena template, random arena and slot subset, fresh world, non-reusable
+world), state machine (countdown titles and start, quit and death during the countdown), runtime
+(frozen set, titles, quit during the countdown does not cancel). Not verified on a live server: that
+the freeze handlers cancel the client movement cleanly (the host reverts a cancelled move), and the
+window of at most one tick between placement and the published frozen set.
+
+### Platform gaps
+
+None found. Every event used exists in `steel-extension-api` (`on_move_with`, `on_damage_with`,
+`on_block_break_with`, `on_block_place_with`, `on_interact_with`, `on_interact_entity_with`, all
+cancellable).

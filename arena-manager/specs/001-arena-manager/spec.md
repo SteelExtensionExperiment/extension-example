@@ -123,7 +123,7 @@ players with their alive status.
 - Two matches start the same tick for the last free arena: the arena is reserved at request time on the tick thread, so only one succeeds.
 - An arena was edited (spawn replaced or removed) while a match runs in it: the running match keeps its positions; the edit applies to the next match.
 - A dead player lands on the respawn screen: handling is host-dependent (research R6, O3).
-- A game type's arenas have different slot counts: a request is matched to an arena whose slot count equals the player count **(O5, confirm)**.
+- A game type's arenas have different slot counts: a request is matched to a random arena with at least as many slots as players (superseded O5 by hunger-games A2).
 - A world-cloner template for the game type is missing or Failed: the request is rejected with the template message.
 
 ## Requirements *(mandatory)*

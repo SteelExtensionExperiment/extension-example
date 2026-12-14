@@ -16,10 +16,13 @@ game_mode = "adventure"   # survival | creative | adventure | spectator
 
 [[game_types]]
 name = "skywars"          # identifier from the registry (O2)
-template = "skywars_a"    # world-cloner template name (O6, confirm)
+template = "skywars_a"    # world-cloner template name (O6, confirm); default for its arenas
+start_countdown_seconds = 0   # optional, frozen start countdown (hunger-games A3)
+fresh_world = false       # optional, new world per match, never reused (hunger-games A4)
 
 [[game_types.arenas]]
 name = "north"            # unique within the game type
+template = "north_map"    # optional, wins over the game type's template (hunger-games A1)
 [[game_types.arenas.spawns]]
 slot = 1
 x = 10.5
@@ -56,7 +59,7 @@ Every `Operation` held by a world or a match belongs to this extension and is po
 ## Match state machine
 
 ```text
-Preparing ──world ready──▶ Starting ──all players placed──▶ Running
+Preparing ──world ready──▶ Starting ──all players placed──▶ [Countdown ──elapsed──▶] Running
     │                         │                                │ one alive left, or none
     │ clone failed            │ player not ready / left        ▼
     ▼                         ▼                            Ending (winner countdown)
@@ -64,6 +67,9 @@ Preparing ──world ready──▶ Starting ──all players placed──▶ 
                                                                ▼
                                                            Finished ─▶ arena released
 ```
+
+`Countdown` exists only with `start_countdown_seconds` above 0. It resolves deaths and quits like
+`Running` (a loss, the match goes on; one or no player left ends it) and is reported as `Starting`.
 
 ## `arena-manager-api` (draft, deferred O2)
 
