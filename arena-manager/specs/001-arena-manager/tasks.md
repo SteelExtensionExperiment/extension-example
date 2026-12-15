@@ -13,14 +13,14 @@ description: "Task list for the Arena Manager extension (arenas, match flow, wor
 - **[P]**: can run in parallel (different files, no dependency on an incomplete task)
 - **[Story]**: US1-US5 from spec.md
 - **(deferred)**: waits for the match runtime, which needs world-cloner. O2 is decided and the contract is final (`PlayerEntry.kit` landed with host spec 007); do not stub it.
-- Paths relative to `extension-example/`: `arena-manager/` is the extension crate (holding this spec) and `arena-manager-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
+- Paths relative to `extension-example/`: `../../../../extensions/arena-manager` is the extension crate (holding this spec) and `arena-manager-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
 
 ---
 
 ## Phase 1: Setup
 
 - [x] T001 [P] Create `arena-manager-api/` with `Cargo.toml` (own `[workspace]`, path dependency `../../steel-extension-api`, lint table from `../worldedit-api/Cargo.toml`) and an empty `src/lib.rs`
-- [x] T002 [P] Create `arena-manager/` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../arena-manager-api`, `../world-cloner-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "arena-manager"`, `depends: ["world-cloner"]`
+- [x] T002 [P] Create `../../../../extensions/arena-manager` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../arena-manager-api`, `../world-cloner-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "arena-manager"`, `depends: ["world-cloner"]`
 
 ## Phase 2: User Story 1 - Arenas by command (P1) 🎯 MVP
 

@@ -6,4 +6,4 @@ types (`game_types`). Results go up as the hook action `MatchResult`
 consumers such as stats-visualizer link only this crate. `Outcome` is re-exported from
 `arena-manager-api`.
 
-Details: `game-orchestrator/specs/001-game-orchestrator/contracts/service.md`.
+Details: `../../extensions/game-orchestrator`.

@@ -5,4 +5,4 @@ Contract of the `arena-manager` extension. Calls go down through the service
 hook actions `MatchFinished` and `MatchFailed`, so listeners need no dependency on arena-manager.
 
 `PlayerEntry` carries the kit as an `InventorySnapshot` (host spec 007). `/v1` is final.
-Details: `arena-manager/specs/001-arena-manager/contracts/service.md`.
+Details: `../../extensions/arena-manager`.

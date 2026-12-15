@@ -13,14 +13,14 @@ description: "Task list for the Game Orchestrator extension (queues, kits, signs
 - **[P]**: can run in parallel (different files, no dependency on an incomplete task)
 - **[Story]**: US1-US6 from spec.md
 - **(deferred)**: waits for O2 (connection and contracts with arena-manager and stats-visualizer). Do not start, stub or guess it.
-- Paths relative to `extension-example/`: `game-orchestrator/` is the extension crate (holding this spec) and `game-orchestrator-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
+- Paths relative to `extension-example/`: `../../../../extensions/game-orchestrator` is the extension crate (holding this spec) and `game-orchestrator-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
 
 ---
 
 ## Phase 1: Setup
 
 - [x] T001 [P] Create `game-orchestrator-api/` with `Cargo.toml` (own `[workspace]`, path dependency `../../steel-extension-api`, lint table from `../worldedit-api/Cargo.toml`) and an empty `src/lib.rs`
-- [x] T002 [P] Create `game-orchestrator/` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../game-orchestrator-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "game-orchestrator"`. Dependencies on arena-manager are added with O2.
+- [x] T002 [P] Create `../../../../extensions/game-orchestrator` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../game-orchestrator-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "game-orchestrator"`. Dependencies on arena-manager are added with O2.
 
 ## Phase 2: Pure rules (P1)
 

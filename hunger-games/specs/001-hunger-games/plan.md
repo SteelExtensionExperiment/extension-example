@@ -59,7 +59,7 @@ A1-A4 are arena-manager tasks, G1 is a game-orchestrator task.
 
 **G1 – Exact or min/max player count with a fill wait (game-orchestrator).** The user asked for this in
 arena-manager, but arena-manager has no queue by design (its D7: it accepts or refuses a request, the
-orchestrator queues and retries). The queue lives in `game-orchestrator/src/queues.rs` (`form` pops exactly
+orchestrator queues and retries). The queue lives in `../../../../extensions/game-orchestrator` (`form` pops exactly
 N today), so the rule goes there. Arena-manager only has to accept any count from min to max, which A2
 (`slot_count() >= player_count`) already does.
 
