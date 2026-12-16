@@ -19,6 +19,7 @@ const PERMISSION_LOOT: &str = "hungergames.loot";
 const PERMISSION_SETUP: &str = "hungergames.setup";
 
 const PLAYER_ONLY: &str = "this command needs a player";
+const NO_SCAN: &str = "you have no running chest scan";
 
 /// Loot `set_count` cap (plan O10).
 const MAX_SET_COUNT: u8 = 64;
@@ -145,12 +146,23 @@ fn list(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
     Ok(1)
 }
 
-/// Starts a scan of the sender's world; the server tick finishes it.
+/// Starts a scan of the sender's world; the server tick finishes it. Y is clamped to the world, so a
+/// box from bedrock to the sky reads no block outside it.
 fn find(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
     let player = ctx.player().map_err(|_| PLAYER_ONLY.to_owned())?;
-    let positions = BoxPositions::new(ctx.block_pos("from")?, ctx.block_pos("to")?);
+    let world = ctx.world();
+    let (mut from, mut to) = (ctx.block_pos("from")?, ctx.block_pos("to")?);
+    let (min_y, max_y) = (world.min_y(), world.max_y());
+    if from.y.max(to.y) < min_y || from.y.min(to.y) > max_y {
+        return Err(format!(
+            "the box is outside the world's height {min_y}..{max_y}"
+        ));
+    }
+    from.y = from.y.clamp(min_y, max_y);
+    to.y = to.y.clamp(min_y, max_y);
+    let positions = BoxPositions::new(from, to);
     let volume = positions.volume();
-    let world = ctx.world().key().to_string();
+    let world = world.key().to_string();
     let state = HungerGames::get()?;
     let replaced = state
         .scans()
@@ -162,9 +174,27 @@ fn find(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
         ""
     };
     ctx.send(&format!(
-        "scanning {volume} blocks in {world}, {} per tick{note}",
+        "scanning {volume} blocks in {world}, {} per tick{note}; unloaded chunks are read once they load",
         state.config.scan_blocks_per_tick
     ));
+    Ok(1)
+}
+
+fn status(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
+    let player = ctx.player().map_err(|_| PLAYER_ONLY.to_owned())?;
+    let progress = HungerGames::get()?
+        .scans()
+        .get(&player)
+        .map(ChestScan::progress)
+        .ok_or(NO_SCAN)?;
+    ctx.send(&progress);
+    Ok(1)
+}
+
+fn cancel(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
+    let player = ctx.player().map_err(|_| PLAYER_ONLY.to_owned())?;
+    let scan = HungerGames::get()?.scans().remove(&player).ok_or(NO_SCAN)?;
+    ctx.send(&format!("scan stopped at {}", scan.progress()));
     Ok(1)
 }
 
@@ -232,6 +262,8 @@ fn chests_node() -> Node {
                     .then(argument("to", Arg::block_pos()).executes(find)),
             ),
         )
+        .then(literal("status").executes(status))
+        .then(literal("cancel").executes(cancel))
 }
 
 pub fn register(commands: &mut Commands<'_>) -> Result<(), String> {

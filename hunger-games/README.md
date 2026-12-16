@@ -6,7 +6,7 @@ match. Plan: [`specs/001-hunger-games/plan.md`](specs/001-hunger-games/plan.md).
 
 ## Status
 
-Implemented: `config.toml`, `loot.toml` editing through `/hg loot`, and `/hg chests find`.
+Implemented: `config.toml`, `loot.toml` editing through `/hg loot`, and `/hg chests find|status|cancel`.
 Waiting on host spec 008 (extension loot tables): registering the tables at startup, assigning tables to
 chests (`/hg chests set|setall|clear`, including `here`), and the assigned-table column of `find`. Until
 then `loot.toml` is edited and checked, but not used by the server.
@@ -82,12 +82,18 @@ the server when the tables are registered.
 | `/hg loot remove <table> <pool> <index>` | `hungergames.loot` |
 | `/hg loot list <table>` | `hungergames.loot` |
 | `/hg chests find <from> <to>` (player only) | `hungergames.setup` |
+| `/hg chests status` (player only) | `hungergames.setup` |
+| `/hg chests cancel` (player only) | `hungergames.setup` |
 
 `<table>` is a name in `loot.toml` (`normal` for `hungergames:normal`). Pools and entries are numbered
 from 1, as `list` shows them. `add` stores the item in the main hand (name, lore, enchantments kept) with a
 `set_count` of `min_count..max_count` (at most 64). `<other_table>` is a bare name for one of this file's
 tables or a quoted full key, such as `"minecraft:chests/simple_dungeon"`.
 
-`find` scans the box in the sender's world over several ticks and then lists every chest, trapped chest
-and barrel with its position, followed by the count. A block in an unloaded chunk stops the scan with an
-error. A new `find` replaces the sender's running one.
+`find` scans the box in the sender's world chunk by chunk over several ticks and then lists every chest,
+trapped chest and barrel with its position, followed by the count. Y is clamped to the world's height, so
+a narrow Y range (for example the arena's floor to its highest building) makes the scan much faster.
+Extensions cannot load chunks, so a chunk that is not loaded waits and is read once it loads. To cover a
+whole map, fly over the parts that are not loaded yet. Every 5 seconds the sender gets the number of
+chunks read and still waiting. `status` shows the same numbers, `cancel` stops the scan. A new `find`
+replaces the sender's running one.

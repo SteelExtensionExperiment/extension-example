@@ -8,7 +8,7 @@ use std::{
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use steel_extension_api::PlayerId;
+use steel_extension_api::{BlockState, PlayerId};
 
 use crate::{config::Config, scan::ChestScan};
 
@@ -18,6 +18,9 @@ pub struct HungerGames {
     loot_file: Mutex<PathBuf>,
     /// At most one running `/hg chests find` per player.
     scans: Mutex<HashMap<PlayerId, ChestScan>>,
+    /// Container kind per block state seen by a scan, so each state's key is read only once.
+    /// The block registry does not change while the server runs.
+    container_states: Mutex<Vec<(BlockState, Option<&'static str>)>>,
 }
 
 static HUNGER_GAMES: OnceLock<HungerGames> = OnceLock::new();
@@ -29,6 +32,7 @@ impl HungerGames {
                 config,
                 loot_file: Mutex::new(loot_file),
                 scans: Mutex::new(HashMap::new()),
+                container_states: Mutex::new(Vec::new()),
             })
             .map_err(|_| "hungergames initialized twice".to_owned())
     }
@@ -49,5 +53,11 @@ impl HungerGames {
     /// Never hold this while sending messages.
     pub fn scans(&self) -> MutexGuard<'_, HashMap<PlayerId, ChestScan>> {
         self.scans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn container_states(&self) -> MutexGuard<'_, Vec<(BlockState, Option<&'static str>)>> {
+        self.container_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
