@@ -1,11 +1,5 @@
 //! `here` selections: a command arms an action, the player's next right-click on a loot container
 //! picks the position. No look-at API exists, so the click chooses the block.
-//!
-//! Not wired yet: the actions that use it (`/hg chests set|clear ... here`) need host spec 008.
-#![expect(
-    dead_code,
-    reason = "wired to `/hg chests set|clear` once host spec 008 adds container loot bindings"
-)]
 
 use std::{
     collections::HashMap,
@@ -19,6 +13,15 @@ use steel_extension_api::{
 };
 
 use crate::scan::CONTAINER_BLOCKS;
+
+/// What a picked container gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickAction {
+    /// Assign this table key.
+    Set(String),
+    /// Remove its table.
+    Clear,
+}
 
 /// How long an armed selection waits for the click.
 pub const SELECTION_TIMEOUT: Duration = Duration::from_secs(30);

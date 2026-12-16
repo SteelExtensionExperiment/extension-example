@@ -10,7 +10,11 @@ use std::{
 
 use steel_extension_api::{BlockState, PlayerId};
 
-use crate::{config::Config, scan::ChestScan};
+use crate::{
+    config::Config,
+    scan::ChestScan,
+    selection::{PickAction, Selections},
+};
 
 pub struct HungerGames {
     pub config: Config,
@@ -21,6 +25,8 @@ pub struct HungerGames {
     /// Container kind per block state seen by a scan, so each state's key is read only once.
     /// The block registry does not change while the server runs.
     container_states: Mutex<Vec<(BlockState, Option<&'static str>)>>,
+    /// Armed `/hg chests set|clear ... here` per player.
+    selections: Mutex<Selections<PickAction>>,
 }
 
 static HUNGER_GAMES: OnceLock<HungerGames> = OnceLock::new();
@@ -33,6 +39,7 @@ impl HungerGames {
                 loot_file: Mutex::new(loot_file),
                 scans: Mutex::new(HashMap::new()),
                 container_states: Mutex::new(Vec::new()),
+                selections: Mutex::new(Selections::default()),
             })
             .map_err(|_| "hungergames initialized twice".to_owned())
     }
@@ -57,6 +64,13 @@ impl HungerGames {
 
     pub fn container_states(&self) -> MutexGuard<'_, Vec<(BlockState, Option<&'static str>)>> {
         self.container_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Never hold this while sending messages.
+    pub fn selections(&self) -> MutexGuard<'_, Selections<PickAction>> {
+        self.selections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

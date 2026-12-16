@@ -1,7 +1,6 @@
 //! Hunger games: loot tables in `loot.toml` and map setup commands.
 //!
-//! Registering the tables and assigning them to chests waits for host spec 008; see
-//! `specs/001-hunger-games/plan.md`.
+//! See `specs/001-hunger-games/plan.md`.
 #![recursion_limit = "256"]
 
 mod commands;
@@ -11,14 +10,20 @@ mod scan;
 mod selection;
 mod state;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use steel_extension_api::{
-    ApiResultExt as _, BlockPos, BlockState, ExtensionContext, Hooks, Server, block_key,
-    events::{ChunkLoadEvent, EventPriority},
+    ApiResultExt as _, BlockPos, BlockState, ExtensionContext, Hooks, Server, World, block_key,
+    events::{ChunkLoadEvent, EventPriority, InteractEvent},
+    loot::ContainerLoot,
 };
 
-use crate::{loot::LootFile, scan::CONTAINER_BLOCKS, state::HungerGames};
+use crate::{
+    loot::LootFile,
+    scan::{CONTAINER_BLOCKS, Container},
+    selection::{PickAction, take_container_click},
+    state::HungerGames,
+};
 
 /// Ticks between progress messages of a running `/hg chests find` (5 s at 20 ticks per second).
 const SCAN_PROGRESS_INTERVAL_TICKS: u64 = 100;
@@ -26,6 +31,7 @@ const SCAN_PROGRESS_INTERVAL_TICKS: u64 = 100;
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.on_server_tick(run_scans);
     hooks.on_chunk_load(EventPriority::Monitor, resume_scans);
+    hooks.on_interact(EventPriority::Normal, pick_container);
     hooks.on_commands(commands::register)
 }
 
@@ -51,27 +57,44 @@ fn resume_scans(event: &mut ChunkLoadEvent<'_>) {
     }
 }
 
-/// The container block at `pos`, reading each block state's key only once.
+/// The loot container at `pos` and its table, reading each block state's key only once.
 fn classify(
-    server: &Server<'_>,
+    world: &World<'_>,
     cache: &mut Vec<(BlockState, Option<&'static str>)>,
-    world: &str,
     pos: BlockPos,
-) -> Result<Option<&'static str>, String> {
-    let state = server.block(world.into(), pos).into_result()?;
-    if let Some((_, kind)) = cache.iter().find(|(known, _)| *known == state) {
-        return Ok(*kind);
-    }
-    let key = block_key(state);
-    let kind = CONTAINER_BLOCKS
-        .into_iter()
-        .find(|container| *container == key.as_str());
-    cache.push((state, kind));
-    Ok(kind)
+) -> Result<Option<Container>, String> {
+    let state = world.block(pos).into_result()?;
+    let kind = if let Some((_, kind)) = cache.iter().find(|(known, _)| *known == state) {
+        *kind
+    } else {
+        let key = block_key(state);
+        let kind = CONTAINER_BLOCKS
+            .into_iter()
+            .find(|container| *container == key.as_str());
+        cache.push((state, kind));
+        kind
+    };
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    let loot: Option<ContainerLoot> = world.container_loot(pos).into_result()?.into();
+    Ok(Some(Container {
+        kind,
+        table: loot.map(|loot| loot.table.to_string()),
+    }))
 }
 
-/// Advances every running `/hg chests find`, reports the finished ones and the progress of the
-/// ones waiting for chunks.
+/// Sets `table` with seed 0, so the chest rolls from the world's live loot random when opened.
+pub(crate) fn set_table(world: &World<'_>, pos: BlockPos, table: Option<&str>) -> Result<(), String> {
+    let loot = table.map(|table| ContainerLoot {
+        table: table.into(),
+        seed: 0,
+    });
+    world.set_container_loot(pos, loot.into()).into_result()
+}
+
+/// Advances every running `/hg chests find|setall`, reports the finished ones and the progress of
+/// the ones waiting for chunks.
 fn run_scans(server: &Server<'_>, tick: u64) {
     let Ok(state) = HungerGames::get() else {
         return;
@@ -82,9 +105,19 @@ fn run_scans(server: &Server<'_>, tick: u64) {
     {
         let mut cache = state.container_states();
         state.scans().retain(|player, scan| {
-            let done = scan.step(budget, |world, pos| {
-                classify(server, &mut cache, world, pos)
+            let world_key = scan.world().to_owned();
+            let stepped = server.with_world(&world_key, |world| {
+                let done = scan.step(budget, |_, pos| classify(&world, &mut cache, pos));
+                scan.assign_new(|pos, table| set_table(&world, pos, Some(table)));
+                done
             });
+            let done = match stepped {
+                Ok(done) => done,
+                Err(error) => {
+                    messages.push((*player, format!("scan stopped: {error}")));
+                    return false;
+                }
+            };
             if done {
                 messages.push((*player, scan.report().to_json()));
             } else if report_progress && scan.is_waiting() {
@@ -100,6 +133,29 @@ fn run_scans(server: &Server<'_>, tick: u64) {
         // The player may have left; the result is dropped then.
         let _ = server.send_message(player, message.as_str().into());
     }
+}
+
+/// Applies an armed `/hg chests set|clear ... here` to the loot container the player right-clicks.
+fn pick_container(event: &mut InteractEvent<'_>) {
+    let Ok(state) = HungerGames::get() else {
+        return;
+    };
+    let picked = take_container_click(&mut state.selections(), event, Instant::now());
+    let Some((action, pos)) = picked else {
+        return;
+    };
+    let table = match &action {
+        PickAction::Set(table) => Some(table.as_str()),
+        PickAction::Clear => None,
+    };
+    let reply = match set_table(&event.world(), pos, table) {
+        Ok(()) => commands::assigned_text(table, pos),
+        Err(error) => format!("not changed: {error}"),
+    };
+    // The player is online: they just clicked.
+    let _ = event
+        .server()
+        .send_message(event.player(), reply.as_str().into());
 }
 
 steel_extension_api::export_extension! {

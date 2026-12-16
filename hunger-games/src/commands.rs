@@ -1,17 +1,19 @@
 //! The `/hg` command tree. Handlers read arguments, then call the plain edit and scan functions.
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 use steel_extension_api::{
-    ApiResultExt as _, Commands,
+    ApiResultExt as _, BlockPos, Commands, block_key,
     command::{Arg, CommandBuilder, Invocation, Node, argument, literal},
 };
 
 use crate::{
     loot::{
-        LOOT_FILE, LootEntry, LootFile, LootItem, Modifier, Number,
+        LOOT_FILE, LootEntry, LootFile, LootItem, Modifier, Number, TABLE_NAMESPACE,
         edit::{self, table_key},
     },
-    scan::{BoxPositions, ChestScan},
+    scan::{BoxPositions, CONTAINER_BLOCKS, ChestScan, ScanMode},
+    selection::{PickAction, SELECTION_TIMEOUT},
+    set_table,
     state::HungerGames,
 };
 
@@ -148,7 +150,7 @@ fn list(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
 
 /// Starts a scan of the sender's world; the server tick finishes it. Y is clamped to the world, so a
 /// box from bedrock to the sky reads no block outside it.
-fn find(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
+fn start_scan(ctx: &Invocation<'_, '_>, mode: ScanMode) -> Result<i32, String> {
     let player = ctx.player().map_err(|_| PLAYER_ONLY.to_owned())?;
     let world = ctx.world();
     let (mut from, mut to) = (ctx.block_pos("from")?, ctx.block_pos("to")?);
@@ -166,7 +168,7 @@ fn find(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
     let state = HungerGames::get()?;
     let replaced = state
         .scans()
-        .insert(player, ChestScan::new(world.clone(), positions))
+        .insert(player, ChestScan::new(world.clone(), positions, mode))
         .is_some();
     let note = if replaced {
         ", replacing your previous scan"
@@ -178,6 +180,79 @@ fn find(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
         state.config.scan_blocks_per_tick
     ));
     Ok(1)
+}
+
+fn set_all(ctx: &Invocation<'_, '_>, only_unassigned: bool) -> Result<i32, String> {
+    let table = table_key(&ctx.string("table")?);
+    warn_random_sequence(ctx, &table);
+    start_scan(
+        ctx,
+        ScanMode::Assign {
+            table,
+            only_unassigned,
+        },
+    )
+}
+
+/// Vanilla chest tables have a `random_sequence`: with seed 0 they draw from that named sequence,
+/// which every world clone starts from its seed, so one chest can give the same items every match.
+/// A `hungergames:` table that wraps them uses the world's live loot random instead (plan.md).
+fn warn_random_sequence(ctx: &Invocation<'_, '_>, table: &str) {
+    if !table.starts_with(&format!("{TABLE_NAMESPACE}:")) {
+        ctx.send(&format!(
+            "warning: if {table} has a random_sequence (every vanilla chest table has one), a \
+             chest can roll the same items in every match; wrap it in a {TABLE_NAMESPACE}: table \
+             with a loot_table entry to avoid that"
+        ));
+    }
+}
+
+/// Reply after a container got `table` (`None`: its table was removed).
+pub fn assigned_text(table: Option<&str>, pos: BlockPos) -> String {
+    let BlockPos { x, y, z } = pos;
+    match table {
+        Some(table) => format!("set {table} on the container at {x} {y} {z}"),
+        None => format!("removed the table from the container at {x} {y} {z}"),
+    }
+}
+
+/// Sets or clears the table of the loot container at `pos` in the sender's world.
+fn set_at(ctx: &Invocation<'_, '_>, action: &PickAction) -> Result<i32, String> {
+    let pos = ctx.block_pos("pos")?;
+    let world = ctx.world();
+    let key = block_key(world.block(pos).into_result()?);
+    if !CONTAINER_BLOCKS.contains(&key.as_str()) {
+        return Err(format!(
+            "{key} is not a loot container ({})",
+            CONTAINER_BLOCKS.join(", ")
+        ));
+    }
+    let table = match action {
+        PickAction::Set(table) => Some(table.as_str()),
+        PickAction::Clear => None,
+    };
+    set_table(&world, pos, table)?;
+    ctx.send(&assigned_text(table, pos));
+    Ok(1)
+}
+
+/// Arms `action` for the sender's next right-click on a loot container.
+fn arm(ctx: &Invocation<'_, '_>, action: PickAction) -> Result<i32, String> {
+    let player = ctx.player().map_err(|_| PLAYER_ONLY.to_owned())?;
+    HungerGames::get()?
+        .selections()
+        .arm(player.uuid(), action, Instant::now());
+    ctx.send(&format!(
+        "right-click a container within {} s",
+        SELECTION_TIMEOUT.as_secs()
+    ));
+    Ok(1)
+}
+
+fn set_action(ctx: &Invocation<'_, '_>) -> Result<PickAction, String> {
+    let table = table_key(&ctx.string("table")?);
+    warn_random_sequence(ctx, &table);
+    Ok(PickAction::Set(table))
 }
 
 fn status(ctx: &Invocation<'_, '_>) -> Result<i32, String> {
@@ -253,15 +328,40 @@ fn loot_node() -> Node {
         .then(literal("list").then(table_arg().executes(list)))
 }
 
+/// Table key argument: a bare name of `loot.toml` or a quoted full key.
+fn table_ref_arg() -> Node {
+    argument("table", Arg::string())
+}
+
 fn chests_node() -> Node {
+    let find = literal("find").then(
+        argument("from", Arg::block_pos()).then(
+            argument("to", Arg::block_pos()).executes(|ctx| start_scan(ctx, ScanMode::Find)),
+        ),
+    );
+    let set = literal("set").then(
+        table_ref_arg()
+            .then(argument("pos", Arg::block_pos()).executes(|ctx| set_at(ctx, &set_action(ctx)?)))
+            .then(literal("here").executes(|ctx| arm(ctx, set_action(ctx)?))),
+    );
+    let set_all = literal("setall").then(
+        table_ref_arg().then(
+            argument("from", Arg::block_pos()).then(
+                argument("to", Arg::block_pos())
+                    .executes(|ctx| set_all(ctx, false))
+                    .then(literal("unassigned").executes(|ctx| set_all(ctx, true))),
+            ),
+        ),
+    );
+    let clear = literal("clear")
+        .then(argument("pos", Arg::block_pos()).executes(|ctx| set_at(ctx, &PickAction::Clear)))
+        .then(literal("here").executes(|ctx| arm(ctx, PickAction::Clear)));
     literal("chests")
         .permission(PERMISSION_SETUP)
-        .then(
-            literal("find").then(
-                argument("from", Arg::block_pos())
-                    .then(argument("to", Arg::block_pos()).executes(find)),
-            ),
-        )
+        .then(find)
+        .then(set)
+        .then(set_all)
+        .then(clear)
         .then(literal("status").executes(status))
         .then(literal("cancel").executes(cancel))
 }

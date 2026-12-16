@@ -1,9 +1,10 @@
 //! `loot.toml`: hunger-games loot tables and pools appended to other tables.
 //!
-//! The shape follows spec 008's `LootTableSpec` (table, pools, entries, modifiers) so each type
-//! converts field by field once the host binding exists. Only the parse and unique table names
-//! are checked here; the host validates keys, items and references at registration.
+//! The shape follows spec 008's `LootTableSpec` (table, pools, entries, modifiers); `spec` converts
+//! it field by field. Only the parse and unique table names are checked here; the host validates
+//! keys, items and references at registration.
 pub mod edit;
+mod spec;
 
 use std::{collections::HashSet, fs, io::ErrorKind, path::Path};
 
