@@ -53,7 +53,7 @@ pub struct LootPool {
     pub entries: Vec<LootEntry>,
 }
 
-/// One weighted pick. Exactly one of `item` and `loot_table` is set.
+/// One weighted pick: `item`, `loot_table`, or neither for nothing (vanilla `minecraft:empty`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LootEntry {
@@ -250,7 +250,7 @@ impl LootFile {
         write().map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
-    /// Unique table names and one target per entry; everything else is the host's job.
+    /// Unique table names and at most one target per entry; everything else is the host's job.
     fn validate(&self) -> Result<(), String> {
         let mut names = HashSet::new();
         for table in &self.tables {
@@ -269,9 +269,9 @@ impl LootFile {
 fn check_pools(owner: &str, pools: &[LootPool]) -> Result<(), String> {
     for (pool_index, pool) in pools.iter().enumerate() {
         for (entry_index, entry) in pool.entries.iter().enumerate() {
-            if entry.item.is_some() == entry.loot_table.is_some() {
+            if entry.item.is_some() && entry.loot_table.is_some() {
                 return Err(format!(
-                    "{owner}, pool {}, entry {}: set exactly one of item and loot_table",
+                    "{owner}, pool {}, entry {}: set at most one of item and loot_table",
                     pool_index + 1,
                     entry_index + 1,
                 ));
@@ -349,7 +349,7 @@ entries = [{ weight = 1, item = { item = "minecraft:golden_apple" } }]
     }
 
     #[test]
-    fn entry_needs_exactly_one_target() {
+    fn entry_takes_at_most_one_target() {
         let both = r#"
 [[tables]]
 name = "a"
@@ -359,7 +359,7 @@ entries = [{ weight = 1 }, { item = { item = "minecraft:stone" }, loot_table = "
 "#;
         assert_eq!(
             LootFile::parse(both),
-            Err("table a, pool 1, entry 1: set exactly one of item and loot_table".into())
+            Err("table a, pool 1, entry 2: set at most one of item and loot_table".into())
         );
     }
 

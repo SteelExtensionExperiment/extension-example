@@ -61,7 +61,7 @@ impl LootPool {
 
 impl LootEntry {
     fn to_spec(&self) -> LootEntrySpec {
-        // `validate` guarantees exactly one target; an item wins should both be set by mistake.
+        // `validate` rejects both targets; an item wins should both be set anyway.
         let mut spec = match (&self.item, &self.loot_table) {
             (Some(item), _) => LootEntrySpec::item(ItemSpec::from(item), self.weight),
             (None, Some(table)) => LootEntrySpec::table(table.as_str(), self.weight),

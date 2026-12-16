@@ -65,7 +65,8 @@ entries = [{ weight = 1, item = { item = "minecraft:golden_apple" } }]
 
 `item` holds an item description: `item`, and optionally `name`, `lore`, `enchantments`
 (`[{ key, level }]`), `data` (`[{ key, value }]`), `glint` (`default`, `on`, `off`) and `unbreakable`.
-Counts come from `set_count`. Every entry sets exactly one of `item` and `loot_table`; `weight` defaults
+Counts come from `set_count`. Every entry sets at most one of `item` and `loot_table`; one with neither drops nothing (vanilla's
+`minecraft:empty` entry); `weight` defaults
 to 1. Supported modifiers: `set_count` and `set_damage` (`add` optional), `enchant_randomly` and
 `enchant_with_levels` (`levels`). Both enchant modifiers take optional `options`: enchantment keys, or one
 `#tag`; left out, vanilla's default set is used. The extension
