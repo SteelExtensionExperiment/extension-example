@@ -1,0 +1,28 @@
+[package]
+name = "steel-soup"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Keep extension and host builds separate, including Cargo feature resolution.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+steel-extension-api = { path = "../../steel-extension-api" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+# `Server<'_>` is a pointer-sized borrowed handle; passing by reference keeps call sites uniform.
+trivially_copy_pass_by_ref = "allow"
+# Entrypoint and callback signatures are fixed by `export_extension!` and `Hooks`.
+needless_pass_by_value = "allow"
