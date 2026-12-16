@@ -334,11 +334,10 @@ fn table_ref_arg() -> Node {
 }
 
 fn chests_node() -> Node {
-    let find = literal("find").then(
-        argument("from", Arg::block_pos()).then(
+    let find = literal("find")
+        .then(argument("from", Arg::block_pos()).then(
             argument("to", Arg::block_pos()).executes(|ctx| start_scan(ctx, ScanMode::Find)),
-        ),
-    );
+        ));
     let set = literal("set").then(
         table_ref_arg()
             .then(argument("pos", Arg::block_pos()).executes(|ctx| set_at(ctx, &set_action(ctx)?)))

@@ -14,6 +14,7 @@ use std::{path::PathBuf, time::Instant};
 
 use steel_extension_api::{
     ApiResultExt as _, BlockPos, BlockState, ExtensionContext, Hooks, Server, World, block_key,
+    content::ContentRegistry,
     events::{ChunkLoadEvent, EventPriority, InteractEvent},
     loot::ContainerLoot,
 };
@@ -32,15 +33,21 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.on_server_tick(run_scans);
     hooks.on_chunk_load(EventPriority::Monitor, resume_scans);
     hooks.on_interact(EventPriority::Normal, pick_container);
+    hooks.on_content(register_loot)?;
     hooks.on_commands(commands::register)
 }
 
-/// A corrupt `config.toml` or `loot.toml` fails init, so the extension refuses to start.
+/// Registers the tables of `loot.toml`. A corrupt file or a table the host refuses fails startup.
+fn register_loot(registry: &mut ContentRegistry<'_>) -> Result<(), String> {
+    let path = PathBuf::from(registry.data_directory().as_str()).join(loot::LOOT_FILE);
+    LootFile::load(&path)?.register(registry)
+}
+
+/// A corrupt `config.toml` fails init, so the extension refuses to start.
 fn init(context: ExtensionContext<'_>) -> Result<(), String> {
     let config = config::Config::from_toml(context.config().as_str())
         .map_err(|error| format!("invalid config.toml: {error}"))?;
     let loot_file = PathBuf::from(context.data_directory().as_str()).join(loot::LOOT_FILE);
-    LootFile::load(&loot_file)?;
     HungerGames::install(config, loot_file)
 }
 
@@ -85,7 +92,11 @@ fn classify(
 }
 
 /// Sets `table` with seed 0, so the chest rolls from the world's live loot random when opened.
-pub(crate) fn set_table(world: &World<'_>, pos: BlockPos, table: Option<&str>) -> Result<(), String> {
+pub(crate) fn set_table(
+    world: &World<'_>,
+    pos: BlockPos,
+    table: Option<&str>,
+) -> Result<(), String> {
     let loot = table.map(|table| ContainerLoot {
         table: table.into(),
         seed: 0,

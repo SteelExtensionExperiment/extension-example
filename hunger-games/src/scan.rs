@@ -132,7 +132,10 @@ pub enum ScanMode {
     /// List them.
     Find,
     /// Assign `table` to them; with `only_unassigned`, only to those without a table.
-    Assign { table: String, only_unassigned: bool },
+    Assign {
+        table: String,
+        only_unassigned: bool,
+    },
 }
 
 /// The chunk being read; its finds count only once the whole chunk was read.
@@ -390,7 +393,11 @@ mod tests {
         let chests = [pos(1, 0, 0), pos(17, 0, 0)];
         let is_chest = chests_at(&chests);
         let mut loaded = HashSet::from([(0, 0)]);
-        let mut scan = ChestScan::new("w".into(), BoxPositions::new(pos(0, 0, 0), pos(31, 0, 0)), ScanMode::Find);
+        let mut scan = ChestScan::new(
+            "w".into(),
+            BoxPositions::new(pos(0, 0, 0), pos(31, 0, 0)),
+            ScanMode::Find,
+        );
         let read = |scan: &mut ChestScan, loaded: &HashSet<ChunkXZ>| {
             scan.step(usize::MAX, |_, p| {
                 if loaded.contains(&(chunk_coord(p.x), chunk_coord(p.z))) {
@@ -421,7 +428,11 @@ mod tests {
     fn chunk_unloading_mid_read_is_read_again_without_duplicates() {
         let chests = [pos(0, 0, 0)];
         let is_chest = chests_at(&chests);
-        let mut scan = ChestScan::new("w".into(), BoxPositions::new(pos(0, 0, 0), pos(3, 0, 0)), ScanMode::Find);
+        let mut scan = ChestScan::new(
+            "w".into(),
+            BoxPositions::new(pos(0, 0, 0), pos(3, 0, 0)),
+            ScanMode::Find,
+        );
         // First tick reads the chest, second tick finds the chunk unloaded.
         assert!(!scan.step(2, |_, p| Ok(is_chest(p))));
         assert!(!scan.step(2, |_, _| Err("block's chunk is not loaded".into())));
@@ -447,21 +458,36 @@ mod tests {
             table: "hungergames:random".into(),
             only_unassigned: true,
         };
-        let mut scan = ChestScan::new("w".into(), BoxPositions::new(pos(0, 0, 0), pos(31, 0, 0)), mode);
+        let mut scan = ChestScan::new(
+            "w".into(),
+            BoxPositions::new(pos(0, 0, 0), pos(31, 0, 0)),
+            mode,
+        );
         let sets = RefCell::new(Vec::new());
         let set = |p: BlockPos, table: &str| {
             sets.borrow_mut().push((p, table.to_owned()));
-            if p.x == 17 { Err("refused".to_owned()) } else { Ok(()) }
+            if p.x == 17 {
+                Err("refused".to_owned())
+            } else {
+                Ok(())
+            }
         };
 
         // One chunk per tick: the first chunk is assigned before the second is read.
         assert!(!scan.step(16, |_, p| Ok(containers(p))));
         scan.assign_new(set);
-        assert_eq!(*sets.borrow(), [(pos(1, 0, 0), "hungergames:random".to_owned())]);
+        assert_eq!(
+            *sets.borrow(),
+            [(pos(1, 0, 0), "hungergames:random".to_owned())]
+        );
         assert!(scan.step(16, |_, p| Ok(containers(p))));
         scan.assign_new(set);
         scan.assign_new(set);
-        assert_eq!(sets.borrow().len(), 2, "every container is set at most once");
+        assert_eq!(
+            sets.borrow().len(),
+            2,
+            "every container is set at most once"
+        );
         assert_eq!(
             scan.report().plain(),
             "17 0 0: not set: refused\nset hungergames:random on 1 of 3 containers in w, 1 kept their table, 1 failed"

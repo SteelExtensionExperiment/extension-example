@@ -208,7 +208,8 @@ fn entry_text(entry: &LootEntry) -> String {
             }
             Modifier::SetCount { add: true, .. } => others.push("set_count (add)"),
             Modifier::SetDamage { .. } => others.push("set_damage"),
-            Modifier::EnchantRandomly => others.push("enchant_randomly"),
+            Modifier::EnchantRandomly { .. } => others.push("enchant_randomly"),
+            Modifier::EnchantWithLevels { .. } => others.push("enchant_with_levels"),
         }
     }
     if !others.is_empty() {

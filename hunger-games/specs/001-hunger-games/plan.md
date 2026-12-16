@@ -1,6 +1,6 @@
 # Implementation Plan: Hunger Games extension
 
-**Branch**: `ext/hunger-games` (not created) | **Date**: 2026-12-12, revised 2026-12-14 (Steel loot tables, assigned at setup) | **Status**: extension-side part built 2026-12-14 (see "Implementation status"); registration and chest assignment wait for host spec 008
+**Branch**: `ext/hunger-games` (not created) | **Date**: 2026-12-12, revised 2026-12-14 (Steel loot tables, assigned at setup) | **Status**: hunger-games extension complete 2026-12-16 (see "Implementation status")
 
 **Input**: "A hunger games extension. 2-4 maps uploaded as templates, each with 4 to unlimited spawn
 points. A countdown before players can move, with a timer that can be changed at runtime. Chests on the
@@ -237,7 +237,7 @@ Lazy loot fills into the existing container, so `find` reports non-empty chests.
 | O13 | Extension loot tables support everything Steel already compiles for vanilla tables, through shared runtime helpers (no second implementation); extending = appending pools. Randomness per chest and match comes from seed 0 plus chooser tables. |
 | O14 | Loot tables are assigned at setup and stored in the template; chests roll when opened, like vanilla. No runtime chest work, so unloaded chunks only matter at setup (refused). |
 
-Nothing open. Hunger-games loot work waits for host spec 008 to be implemented.
+Nothing open.
 
 ## Order
 
@@ -262,14 +262,16 @@ modifiers `set_count`, `set_damage`, `enchant_randomly` (no options). Other spec
 bonus rolls, conditions, the other modifiers) fail to parse for now; with the spec 008 conversion the file
 exposes every phase 1 kind (O13: as many as possible).
 
-### Platform gaps / waiting on host spec 008
+### Completed 2026-12-16
 
-- **Registration at startup**: `hooks.on_content` with `register_loot_table` / `add_loot_pools`, and the
-  `LootFile` → `LootTableSpec` conversion (`param_set = "minecraft:chest"`, `random_sequence: None`).
-  Namespace (decided 2026-12-14): the extension id is `hungergames`, so `hungergames:` keys satisfy D11.
-- **`/hg chests set|setall|clear`** (`World::set_container_loot`), including wiring the `here` selection
-  to `set` and `clear`.
-- **`find`'s table and non-empty columns** and the assigned/unassigned counts (`World::container_loot`).
+- **Registration at startup**: `hooks.on_content` reads `loot.toml` and calls `register_loot_table` /
+  `add_loot_pools` (`src/loot/spec.rs`: `param_set = "minecraft:chest"`, `random_sequence: None`). Content
+  callbacks run before init, so the host now exposes `ContentRegistry::data_directory()` (same
+  `data_root/<name>` init receives; approved 2026-12-16).
+- **`/hg chests set|setall|clear`** with `World::set_container_loot` (seed 0), `set|clear ... here` through
+  the right-click selection. `setall` assigns each chunk in the tick it is read.
+- **`find`** shows each container's table and the with/without counts (`World::container_loot`). The
+  non-empty count is not shown: no binding reads a block container's items.
 
 ## Testing
 

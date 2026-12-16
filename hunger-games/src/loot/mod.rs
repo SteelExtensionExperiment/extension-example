@@ -108,8 +108,21 @@ pub enum Modifier {
         #[serde(default, skip_serializing_if = "is_false")]
         add: bool,
     },
-    EnchantRandomly,
+    /// One random enchantment out of `options`.
+    EnchantRandomly {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: EnchantmentOptions,
+    },
+    /// Enchants as an enchanting table spending `levels`.
+    EnchantWithLevels {
+        levels: Number,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: EnchantmentOptions,
+    },
 }
+
+/// Enchantment keys, or one `#tag`; empty for the vanilla default set.
+pub type EnchantmentOptions = Vec<String>;
 
 #[expect(
     clippy::trivially_copy_pass_by_ref,
@@ -312,7 +325,9 @@ entries = [{ weight = 1, item = { item = "minecraft:golden_apple" } }]
         assert_eq!(
             normal.entries[1].modifiers,
             [
-                Modifier::EnchantRandomly,
+                Modifier::EnchantRandomly {
+                    options: Vec::new()
+                },
                 Modifier::SetDamage {
                     damage: Number::Uniform([0.5, 1.0]),
                     add: false

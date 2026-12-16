@@ -3,7 +3,8 @@ use steel_extension_api::{
     ApiResultExt as _,
     content::ContentRegistry,
     items::{DataEntry, EnchantmentLevel, Glint, ItemSpec},
-    loot::{LootEntrySpec, LootModifierSpec, LootPoolSpec, LootTableSpec, NumberSpec},
+    loot::{KeySet, LootEntrySpec, LootModifierSpec, LootPoolSpec, LootTableSpec, NumberSpec},
+    stabby::vec::Vec as ApiVec,
 };
 
 use super::{
@@ -18,7 +19,9 @@ impl LootFile {
     /// Registers every table and appends every `[[extend]]` block's pools.
     pub fn register(&self, registry: &mut ContentRegistry<'_>) -> Result<(), String> {
         for table in &self.tables {
-            registry.register_loot_table(table.to_spec()).into_result()?;
+            registry
+                .register_loot_table(table.to_spec())
+                .into_result()?;
         }
         for extension in &self.extend {
             let pools = extension.pools.iter().map(LootPool::to_spec).collect();
@@ -39,7 +42,7 @@ impl LootTable {
             param_set: CHEST_PARAM_SET.into(),
             random_sequence: None.into(),
             pools: self.pools.iter().map(LootPool::to_spec).collect(),
-            modifiers: Default::default(),
+            modifiers: ApiVec::new(),
         }
     }
 }
@@ -50,8 +53,8 @@ impl LootPool {
             rolls: self.rolls.to_spec(),
             bonus_rolls: NumberSpec::Constant(0.0),
             entries: self.entries.iter().map(LootEntry::to_spec).collect(),
-            conditions: Default::default(),
-            modifiers: Default::default(),
+            conditions: ApiVec::new(),
+            modifiers: ApiVec::new(),
         }
     }
 }
@@ -71,22 +74,38 @@ impl LootEntry {
 
 impl Modifier {
     fn to_spec(&self) -> LootModifierSpec {
-        match *self {
+        match self {
             Self::SetCount { count, add } => LootModifierSpec::SetCount {
                 count: count.to_spec(),
-                add,
+                add: *add,
             },
             Self::SetDamage { damage, add } => LootModifierSpec::SetDamage {
                 damage: damage.to_spec(),
-                add,
+                add: *add,
             },
             // Vanilla `EnchantRandomlyFunction` codec defaults.
-            Self::EnchantRandomly => LootModifierSpec::EnchantRandomly {
-                options: None.into(),
+            Self::EnchantRandomly { options } => LootModifierSpec::EnchantRandomly {
+                options: key_set(options).into(),
                 only_compatible: true,
                 include_additional_cost_component: false,
             },
+            Self::EnchantWithLevels { levels, options } => LootModifierSpec::EnchantWithLevels {
+                levels: levels.to_spec(),
+                options: key_set(options).into(),
+                include_additional_cost_component: false,
+            },
         }
+    }
+}
+
+/// `None` for an empty list, a tag for one `#key`, keys otherwise.
+fn key_set(options: &[String]) -> Option<KeySet> {
+    match options {
+        [] => None,
+        [single] if single.starts_with('#') => Some(KeySet::Tag(single[1..].into())),
+        keys => Some(KeySet::Keys(
+            keys.iter().map(|key| key.as_str().into()).collect(),
+        )),
     }
 }
 
@@ -157,14 +176,20 @@ entries = [
 
         let pool = &spec.pools[0];
         assert_eq!(pool.rolls, NumberSpec::Uniform { min: 2.0, max: 4.0 });
-        assert_eq!(pool.entries[0], LootEntrySpec::table("hungergames:normal", 60));
+        assert_eq!(
+            pool.entries[0],
+            LootEntrySpec::table("hungergames:normal", 60)
+        );
 
         let sword = &pool.entries[1];
         assert_eq!(sword.weight, 1);
         let LootEntryKind::Item(item) = &sword.kind else {
             return Err(format!("expected an item entry, got {:?}", sword.kind));
         };
-        assert_eq!((item.item.as_str(), item.name.as_str(), item.count), ("minecraft:iron_sword", "Blade", 1));
+        assert_eq!(
+            (item.item.as_str(), item.name.as_str(), item.count),
+            ("minecraft:iron_sword", "Blade", 1)
+        );
         assert_eq!(item.enchantments[0].level, 2);
         assert_eq!(
             sword.modifiers.as_slice(),
@@ -177,6 +202,47 @@ entries = [
                 LootModifierSpec::SetCount {
                     count: NumberSpec::Constant(3.0),
                     add: false,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enchantment_options_become_tags_or_key_lists() -> Result<(), String> {
+        let file = LootFile::parse(
+            r##"
+[[tables]]
+name = "a"
+[[tables.pools]]
+rolls = 1
+entries = [{ item = { item = "minecraft:iron_sword" }, modifiers = [
+  { type = "enchant_randomly", options = ["minecraft:sharpness", "minecraft:knockback"] },
+  { type = "enchant_with_levels", levels = [5, 15], options = ["#minecraft:non_treasure"] },
+] }]
+"##,
+        )?;
+        let spec = file.tables[0].to_spec();
+        assert_eq!(
+            spec.pools[0].entries[0].modifiers.as_slice(),
+            [
+                LootModifierSpec::EnchantRandomly {
+                    options: Some(KeySet::Keys(
+                        ["minecraft:sharpness".into(), "minecraft:knockback".into()]
+                            .into_iter()
+                            .collect()
+                    ))
+                    .into(),
+                    only_compatible: true,
+                    include_additional_cost_component: false,
+                },
+                LootModifierSpec::EnchantWithLevels {
+                    levels: NumberSpec::Uniform {
+                        min: 5.0,
+                        max: 15.0
+                    },
+                    options: Some(KeySet::Tag("minecraft:non_treasure".into())).into(),
+                    include_additional_cost_component: false,
                 },
             ]
         );
