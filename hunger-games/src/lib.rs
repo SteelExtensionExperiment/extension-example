@@ -86,7 +86,7 @@ fn run_scans(server: &Server<'_>, tick: u64) {
                 classify(server, &mut cache, world, pos)
             });
             if done {
-                messages.push((*player, scan.report()));
+                messages.push((*player, scan.report().to_json()));
             } else if report_progress && scan.is_waiting() {
                 messages.push((
                     *player,

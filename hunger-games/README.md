@@ -91,8 +91,10 @@ from 1, as `list` shows them. `add` stores the item in the main hand (name, lore
 tables or a quoted full key, such as `"minecraft:chests/simple_dungeon"`.
 
 `find` scans the box in the sender's world chunk by chunk over several ticks and then lists every chest,
-trapped chest and barrel with its position, followed by the count. Y is clamped to the world's height, so
-a narrow Y range (for example the arena's floor to its highest building) makes the scan much faster.
+trapped chest and barrel with its position, followed by the count. Click a line to teleport on top of
+that container (`/tp`, so it needs the teleport permission and uses your current world). Y is clamped
+to the world's height, so a narrow Y range (for example the arena's floor to its highest building)
+makes the scan much faster.
 Extensions cannot load chunks, so a chunk that is not loaded waits and is read once it loads. To cover a
 whole map, fly over the parts that are not loaded yet. Every 5 seconds the sender gets the number of
 chunks read and still waiting. `status` shows the same numbers, `cancel` stops the scan. A new `find`

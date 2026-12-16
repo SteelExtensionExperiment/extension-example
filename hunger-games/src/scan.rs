@@ -2,12 +2,9 @@
 //!
 //! Extensions cannot load chunks, so a chunk that cannot be read waits until its `ChunkLoadEvent`
 //! and is then read again from its start. The scan finishes once every chunk of the box was read.
-use std::{
-    collections::{HashSet, VecDeque},
-    fmt::Write as _,
-};
+use std::collections::{HashSet, VecDeque};
 
-use steel_extension_api::BlockPos;
+use steel_extension_api::{BlockPos, text::Text};
 
 /// Blocks that hold a vanilla loot table and that the setup commands handle.
 pub const CONTAINER_BLOCKS: [&str; 3] = [
@@ -233,14 +230,24 @@ impl ChestScan {
         )
     }
 
-    /// One line per container, then the count.
-    pub fn report(&self) -> String {
-        let mut text = String::new();
+    /// One line per container, then the count. Clicking a line teleports the reader on top of
+    /// that container in their current world.
+    pub fn report(&self) -> Text {
+        let mut text = Text::new("");
         for (pos, kind) in &self.found {
-            let _ = writeln!(text, "{} {} {}: {kind}", pos.x, pos.y, pos.z);
+            let teleport = format!("/tp {} {} {}", pos.x, pos.y + 1, pos.z);
+            text = text.append(
+                Text::new(format!("{} {} {}: {kind}\n", pos.x, pos.y, pos.z))
+                    .color("aqua")
+                    .click_run_command(teleport.clone())
+                    .hover(Text::new(teleport)),
+            );
         }
-        let _ = write!(text, "{} containers in {}", self.found.len(), self.world);
-        text
+        text.append(Text::new(format!(
+            "{} containers in {}",
+            self.found.len(),
+            self.world
+        )))
     }
 }
 
@@ -317,7 +324,7 @@ mod tests {
         scan.chunk_loaded((1, 0));
         assert!(read(&mut scan, &loaded));
         assert_eq!(
-            scan.report(),
+            scan.report().plain(),
             "1 0 0: minecraft:chest\n17 0 0: minecraft:chest\n2 containers in w"
         );
     }
@@ -334,6 +341,9 @@ mod tests {
 
         scan.chunk_loaded((0, 0));
         assert!(scan.step(usize::MAX, |_, p| Ok(is_chest(p))));
-        assert_eq!(scan.report(), "0 0 0: minecraft:chest\n1 containers in w");
+        assert_eq!(
+            scan.report().plain(),
+            "0 0 0: minecraft:chest\n1 containers in w"
+        );
     }
 }
