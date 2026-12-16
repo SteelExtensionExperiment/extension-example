@@ -3,7 +3,8 @@
 //!
 //! Extensions cannot load chunks, so a chunk that cannot be read waits until its `ChunkLoadEvent`
 //! and is then read again from its start. The scan finishes once every chunk of the box was read.
-//! `setall` assigns its table right after each chunk is read, while that chunk is still loaded.
+//! `setall` empties each container and assigns its table right after each chunk is read, while
+//! that chunk is still loaded.
 use std::collections::{HashSet, VecDeque};
 
 use steel_extension_api::{BlockPos, text::Text};

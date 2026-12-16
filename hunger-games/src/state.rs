@@ -14,6 +14,7 @@ use crate::{
     config::Config,
     scan::ChestScan,
     selection::{PickAction, Selections},
+    timeline::MatchTimeline,
 };
 
 pub struct HungerGames {
@@ -27,6 +28,7 @@ pub struct HungerGames {
     container_states: Mutex<Vec<(BlockState, Option<&'static str>)>>,
     /// Armed `/hg chests set|clear ... here` per player.
     selections: Mutex<Selections<PickAction>>,
+    timeline: Mutex<MatchTimeline>,
 }
 
 static HUNGER_GAMES: OnceLock<HungerGames> = OnceLock::new();
@@ -40,6 +42,7 @@ impl HungerGames {
                 scans: Mutex::new(HashMap::new()),
                 container_states: Mutex::new(Vec::new()),
                 selections: Mutex::new(Selections::default()),
+                timeline: Mutex::new(MatchTimeline::default()),
             })
             .map_err(|_| "hungergames initialized twice".to_owned())
     }
@@ -73,5 +76,10 @@ impl HungerGames {
         self.selections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Never hold this while sending messages.
+    pub fn timeline(&self) -> MutexGuard<'_, MatchTimeline> {
+        self.timeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

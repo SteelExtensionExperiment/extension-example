@@ -226,7 +226,7 @@ Lazy loot fills into the existing container, so `find` reports non-empty chests.
 | O2 | Exact count or min..max per game type; when min is reached players get 20 s more (`fill_wait_seconds`, default 20) before the round starts (G1). |
 | O3 | Only hunger games needs a new world per match: per game type flag `fresh_world` (A4). |
 | O4 | Countdown is reported as `MatchState::Starting`; no ABI change (A3). |
-| O5 | No chest refill during a match. Every match runs on a fresh clone (A4); chests roll new loot when opened. No border or deathmatch. |
+| O5 | No chest refill during a match. Every match runs on a fresh clone (A4); chests roll new loot when opened. No deathmatch. A shrinking border was added later (README, `border_*` keys). |
 | O6 | Stats board counts wins and losses only; stats-visualizer unchanged. |
 | O7 | Dead players return to the lobby (arena-manager today). |
 | O8 | A5 `MatchPrepared` (approved earlier) is dropped: loot is assigned at setup, so nothing needs to run when a match world is ready. |

@@ -1,8 +1,8 @@
 # hunger-games
 
 Steel extension: hunger-games loot tables in `loot.toml` and map setup commands. Matches run on the
-existing chain (world-cloner, arena-manager, game-orchestrator); this extension does no work during a
-match. Plan: [`specs/001-hunger-games/plan.md`](specs/001-hunger-games/plan.md).
+existing chain (world-cloner, arena-manager, game-orchestrator); during a match this extension only
+runs the PvP grace period and the shrinking border. Plan: [`specs/001-hunger-games/plan.md`](specs/001-hunger-games/plan.md).
 
 ## Status
 
@@ -22,6 +22,16 @@ starting.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `scan_blocks_per_tick` | 4096 | Blocks `/hg chests find` reads per scan and tick. From 1 to 65536. |
+| `pvp_grace_seconds` | 30 | Seconds after a match starts (after arena-manager's start countdown) in which players cannot damage each other. 0 disables it. |
+| `game_type` | `hungergames` | arena-manager game type whose matches get the PvP grace period and the shrinking border. |
+| `border_first_shrink_seconds` | 420 | Seconds from the match start to the first border move. |
+| `border_shrink_interval_seconds` | 300 | Seconds from one border move start to the next. |
+| `border_shrink_blocks` | 10 | Blocks the border side length loses per move (like `/worldborder add -10`). 0 keeps the border. |
+| `border_shrink_seconds` | 60 | Seconds one border move takes. |
+| `border_warning_seconds` | 20 | Seconds before each move that the match's players are warned. |
+
+The border starts from the size saved in the map template: set it with `/worldborder center` and
+`/worldborder set` before saving the template. It never shrinks below 1 block.
 
 ## `loot.toml`
 
