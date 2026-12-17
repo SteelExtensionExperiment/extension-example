@@ -7,7 +7,9 @@ Host entities (`PlayerId`, `GameMode`, `BlockPos`, `ItemSpec`) come from `steel_
 ```toml
 [[game_types]]
 name = "skywars"        # unique; the identifier used everywhere (stats, arena-manager)
-players = 2             # N, at least 2
+players = 2             # maximum (the exact count without min_players), at least 2
+min_players = 2         # optional; absent = players (exact); 2..=players
+fill_wait_seconds = 20  # optional, default 20, at least 1; used only when min_players < players
 enabled = true
 
 [[game_types.kits]]
@@ -18,7 +20,7 @@ data = "0a0b..."        # InventorySnapshot::data as lowercase hex, opaque binar
 
 A kit is the host's `InventorySnapshot` of the administrator (slots 0-40, selected hotbar slot, game mode; host spec 007). The bytes are stored as produced and never interpreted here.
 
-Validation at load: unique game type names, unique kit names per game type, `players >= 2`, kit `data` is valid hex. The host validates the snapshot itself when it is restored.
+Validation at load: unique game type names, unique kit names per game type, `players >= 2`, `2 <= min_players <= players`, `fill_wait_seconds >= 1`, kit `data` is valid hex. Saving writes `min_players` and `fill_wait_seconds` only when they differ from the defaults, so exact-mode files stay as they were. The host validates the snapshot itself when it is restored.
 
 ## Persisted: `signs.toml`
 
@@ -67,7 +69,7 @@ Sign headers (`[Queue]`, `[Kit]`) are constants in code. The relation between co
 | --- | --- |
 | `Orchestrator` | `store: Store`, `config`, `access: Access`, `queues: Queues`, `in_match: Map<PlayerId, MatchRef>`, `pending: Vec<PendingRequest>`. |
 | `Access` | `open: bool`, `closes_at_tick: Option<u64>`, `session_task: Option<TaskId>`. |
-| `Queues` | `by_game_type: Map<name, VecDeque<PlayerId>>`, `of_player: Map<PlayerId, name>`. The two maps are one struct so they cannot disagree (rule below). |
+| `Queues` | `by_game_type: Map<name, VecDeque<PlayerId>>`, `of_player: Map<PlayerId, name>`, `wait_started: Map<name, tick>` (running fill waits; dropped with an emptied or cleared queue). The maps are one struct so they cannot disagree (rule below). |
 | `PendingRequest` | `game_type`, `players: Vec<(PlayerId, kit name)>`, `attempts`, `next_try_tick`. Players in it are in neither a queue nor a match until accepted. |
 | `MatchRef` | `{ match id, game type }`. |
 | `Request` | `{ game_type, players: [{ id, uuid, name, kit }] }` where `kit` is the stored kit value; the final wire shape is O2. |
@@ -75,7 +77,7 @@ Sign headers (`[Queue]`, `[Kit]`) are constants in code. The relation between co
 ## Rules
 
 - **One queue per player** (D3): `of_player` has at most one entry per player; join removes the old entry and queue entry first.
-- **Formation** (D4, FR-006): after any change to a queue, while `len >= N` pop N from the front into a request, in game type name order across queues.
+- **Formation** (D4, FR-006, G1): on every server tick and after joins and count changes, in game type name order: while `len >= max` pop `max` from the front into a request and end any wait; then a queue at `min` without a wait starts one, a waiting queue below `min` cancels it, and a wait that ran `fill_wait_seconds` pops the oldest `min(len, max)`. Exact mode (`min == max`) never waits.
 - **Refusal order for join**: in a match; queueing closed; game type unknown; game type disabled; no valid kit. The first match is the message.
 - **Capacity retry** (FR-007): a `PendingRequest` holds its players out of the queues; if a player quits, the request is rejected as a whole and the others re-queue at the front.
 - **Re-queue at the front** keeps the original order of the returned players.

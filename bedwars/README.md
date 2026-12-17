@@ -4,9 +4,9 @@ Defend your bed, buy equipment and destroy the other teams' beds. You respawn af
 
 ## Set up the server
 
-Extract the server bundle into an empty directory and run `./steel` from there. It includes Steel, five extensions and the Shorten map. Players spawn in Shorten’s glass waiting room. Right-click a sign to join one of the four queues. [Installation and custom lobbies](server-data/INSTALL.md)
+Extract the server bundle into an empty directory and run `./steel` from there. It includes Steel, six extensions and the Shorten map. Players spawn in Shorten’s glass waiting room. Right-click a sign to join one of the four queues. [Installation and custom lobbies](server-data/INSTALL.md)
 
-For an existing installation of the original bundle, the update ZIP includes the server, five extensions, the lobby and its queue signs. [Update instructions for stock and customized arenas](server-data/INSTALL.md#update-an-existing-installation)
+For an existing installation of the original bundle, the update ZIP includes the server, six extensions, the lobby and its queue signs. [Update instructions for stock and customized arenas](server-data/INSTALL.md#update-an-existing-installation)
 
 To build the bundle yourself, run this command from the root of the Steel checkout.
 

@@ -5,11 +5,13 @@
 //! Keys and generators contain `:`, which Brigadier's unquoted words and phrases stop at, and the
 //! `world` argument only resolves loaded worlds. The arguments that follow a template are therefore
 //! read as one greedy argument and split on whitespace here, so `<new|existing>` is validated by
-//! [`TargetKind`] and not offered as a literal node.
+//! [`TargetKind`] and not offered as a literal node. The optional `ram|disk` after a clone's target
+//! is command-only: the `world-cloner:clone/v1` service always clones into RAM.
 
 use std::str::FromStr;
 use std::sync::Arc;
 
+use steel_extension_api::CloneStorage;
 use steel_extension_api::command::{Arg, CommandBuilder, Invocation, argument, literal};
 use world_cloner_api::{CloneRequest, CloneSettings, CloneTarget, TemplateState};
 
@@ -48,6 +50,7 @@ pub enum Request {
         template: String,
         key: String,
         target: TargetKind,
+        storage: CloneStorage,
     },
     Create {
         generator: String,
@@ -97,17 +100,34 @@ fn tokens<'a, const N: usize>(rest: &'a str, usage: &str) -> Result<[&'a str; N]
         .map_err(|_| format!("usage: {usage}"))
 }
 
-/// Parses the `<key> <new|existing>` part of `clone <template> ...`.
+const CLONE_USAGE: &str = "/worldcloner clone <template> <key> <new|existing> [ram|disk]";
+
+/// Parses `ram` or `disk`.
+fn parse_storage(text: &str) -> Result<CloneStorage, String> {
+    match text {
+        "ram" => Ok(CloneStorage::Ram),
+        "disk" => Ok(CloneStorage::Disk),
+        other => Err(format!("expected ram or disk, found {other}")),
+    }
+}
+
+/// Parses the `<key> <new|existing> [ram|disk]` part of `clone <template> ...`; storage defaults
+/// to `ram`.
 ///
 /// # Errors
 ///
 /// Returns the message to show the sender when the input is malformed.
 pub fn parse_clone(template: &str, rest: &str) -> Result<Request, String> {
-    let [key, target] = tokens(rest, "/worldcloner clone <template> <key> <new|existing>")?;
+    let (key, target, storage) = match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [key, target] => (*key, *target, CloneStorage::Ram),
+        [key, target, storage] => (*key, *target, parse_storage(storage)?),
+        _ => return Err(format!("usage: {CLONE_USAGE}")),
+    };
     Ok(Request::Clone {
         template: template.to_owned(),
         key: parse_key(key)?,
         target: target.parse()?,
+        storage,
     })
 }
 
@@ -309,6 +329,10 @@ pub fn list_templates<H: HostWorlds>(host: &H, cloner: &Cloner) -> String {
 ///
 /// # Errors
 /// The service's or host's immediate refusal, unchanged.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one parsed command field or the reply target"
+)]
 pub fn start_clone<H: HostWorlds>(
     host: &H,
     cloner: &Cloner,
@@ -316,6 +340,7 @@ pub fn start_clone<H: HostWorlds>(
     template: &str,
     key: &str,
     target: TargetKind,
+    storage: CloneStorage,
     sender: Option<H::Player>,
 ) -> Result<String, String> {
     let request = CloneRequest {
@@ -329,7 +354,7 @@ pub fn start_clone<H: HostWorlds>(
             difficulty: None.into(),
         },
     };
-    let operation = cloner.clone_world(host, request)?;
+    let operation = cloner.clone_world(host, request, storage)?;
     reporter.track(PendingOperation {
         operation,
         kind: OperationKind::Clone,
@@ -381,7 +406,10 @@ pub fn execute<H: HostWorlds>(
             template,
             key,
             target,
-        } => start_clone(host, cloner, reporter, &template, &key, target, sender),
+            storage,
+        } => start_clone(
+            host, cloner, reporter, &template, &key, target, storage, sender,
+        ),
         Request::Create {
             generator,
             key,
@@ -436,7 +464,25 @@ mod tests {
                 template: "lobby".to_owned(),
                 key: "game_3:map".to_owned(),
                 target: TargetKind::Existing,
+                storage: CloneStorage::Ram,
             })
+        );
+    }
+
+    #[test]
+    fn clone_reads_an_optional_storage_after_the_target() {
+        assert_eq!(
+            parse_clone("lobby", "game_3:map new disk"),
+            Ok(Request::Clone {
+                template: "lobby".to_owned(),
+                key: "game_3:map".to_owned(),
+                target: TargetKind::New,
+                storage: CloneStorage::Disk,
+            })
+        );
+        assert_eq!(
+            parse_clone("lobby", "game_3:map new tape"),
+            Err("expected ram or disk, found tape".to_owned())
         );
     }
 
@@ -459,7 +505,7 @@ mod tests {
                 .unwrap_err()
                 .starts_with("usage:")
         );
-        assert!(parse_clone("lobby", "game_3:map new extra").is_err());
+        assert!(parse_clone("lobby", "game_3:map new ram extra").is_err());
         assert!(parse_create("example:strange game_3:map").is_err());
         assert!(parse_remove("").is_err());
         assert!(parse_remove("a:b c:d").is_err());
@@ -602,6 +648,7 @@ mod tests {
                 "ready",
                 "g:m",
                 TargetKind::Existing,
+                CloneStorage::Disk,
                 Some(5),
             );
             assert_eq!(feedback, Ok("Cloning world `g:m`...".to_owned()));
@@ -609,6 +656,7 @@ mod tests {
                 host.calls.borrow().as_slice(),
                 [Call::Clone {
                     target: CloneTarget::ExistingDomain,
+                    storage: CloneStorage::Disk,
                     ..
                 }]
             ));
@@ -628,6 +676,7 @@ mod tests {
                     template,
                     "g:m",
                     TargetKind::New,
+                    CloneStorage::Ram,
                     None,
                 )
             };
@@ -739,7 +788,8 @@ mod tests {
                 run(Request::Clone {
                     template: "ready".to_owned(),
                     key: key(),
-                    target
+                    target,
+                    storage: CloneStorage::Ram,
                 }),
                 Ok("Cloning world `g:m`...".to_owned())
             );

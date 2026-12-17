@@ -1,16 +1,18 @@
 //! The `arena-manager:match/v1` service and the per-tick driver.
-use crate::{
-    host::LiveHost,
-    runtime::{Context, Emission, Request},
-    state::ArenaManager,
-    store::ArenaStore,
-};
 use arena_manager_api::{MatchId, MatchInfo, Matches, StartRequest};
+
 use steel_extension_api::{
     ApiResult, Server,
     hooks::do_action,
     log,
     stabby::{self, str::Str, string::String as ApiString, vec::Vec as ApiVec},
+};
+
+use crate::{
+    host::LiveHost,
+    runtime::{Context, Emission, Request},
+    state::ArenaManager,
+    store::ArenaStore,
 };
 
 /// The service object registered in `init`.
@@ -25,13 +27,13 @@ fn game_types(store: &ArenaStore) -> impl Iterator<Item = &str> {
         .map(|entry| entry.name.as_str())
 }
 
-/// Whether `game_type` has a complete arena with exactly `players` slots.
+/// Whether `game_type` has a complete arena with at least `players` slots.
 fn can_host(store: &ArenaStore, game_type: &str, players: usize) -> bool {
     store.game_type(game_type).is_some_and(|entry| {
         entry
             .arenas
             .iter()
-            .any(|arena| arena.is_complete() && arena.slot_count() == players)
+            .any(|arena| arena.is_complete() && arena.slot_count() >= players)
     })
 }
 
@@ -56,7 +58,11 @@ impl Matches for MatchService {
                 store: &store,
                 config: &manager.config,
             };
-            runtime.start_match(&LiveHost { server: &server }, &context, &request)
+            let host = LiveHost {
+                server: &server,
+                lifecycle: manager.lifecycle,
+            };
+            runtime.start_match(&host, &context, &request)
         };
         start().map_err(ApiString::from).into()
     }
@@ -84,21 +90,28 @@ impl Matches for MatchService {
     }
 }
 
-/// Advances the runtime by one server tick, then emits its actions with no lock held.
+/// Advances the runtime by one server tick, publishes the frozen players, then emits its
+/// actions with no lock held.
 pub fn on_tick(server: &Server<'_>, _tick: u64) {
     let Ok(manager) = ArenaManager::get() else {
         return;
     };
     let incoming = manager.take_incoming();
-    let emissions = {
+    let (emissions, frozen) = {
         let mut runtime = manager.runtime();
         let store = manager.store();
         let context = Context {
             store: &store,
             config: &manager.config,
         };
-        runtime.tick(&LiveHost { server }, &context, incoming)
+        let host = LiveHost {
+            server,
+            lifecycle: manager.lifecycle,
+        };
+        let emissions = runtime.tick(&host, &context, incoming);
+        (emissions, runtime.frozen_players())
     };
+    manager.set_frozen(frozen.into_iter().collect());
     for emission in emissions {
         let result: Result<(), ApiString> = match &emission {
             Emission::Finished(finished) => do_action(finished).into(),
@@ -136,6 +149,8 @@ mod tests {
         }
         assert!(can_host(&store, "duel", 2));
         assert!(!can_host(&store, "duel", 3));
+        store.set_spawn("duel", "a", spawn(3)).unwrap();
+        assert!(can_host(&store, "duel", 2), "more spawns than players");
         assert!(!can_host(&store, "other", 2));
         store.create_arena("empty", "x").unwrap();
         assert_eq!(game_types(&store).count(), 2);

@@ -14,11 +14,18 @@ mod store;
 mod transfer;
 mod worlds;
 
-use runtime::Incoming;
 use std::path::PathBuf;
-use steel_extension_api::{ExtensionContext, Hooks, events::EventPriority, services, stabby};
 
-/// Handlers only enqueue; the tick resolves the batch (research R8).
+use steel_extension_api::{
+    ExtensionContext, Hooks, PlayerId,
+    events::{EntityInfo, EventPriority},
+    services, stabby,
+};
+
+use runtime::Incoming;
+
+/// Handlers only enqueue; the tick resolves the batch (research R8). The freeze handlers only
+/// read the frozen set.
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.on_death(EventPriority::Monitor, |event| {
         enqueue(Incoming::Death(event.player()));
@@ -30,10 +37,57 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         enqueue(Incoming::Respawn(event.player()));
     });
     hooks.on_server_tick(service::on_tick);
+    freeze_during_start_countdown(&mut hooks);
     hooks.on_commands(commands::register)
 }
 
-fn enqueue(item: Incoming<steel_extension_api::PlayerId>) {
+/// Cancels moving out of the block, damage, block changes and every interaction of players in a
+/// start countdown. Moves fire per block, so looking around stays free.
+fn freeze_during_start_countdown(hooks: &mut Hooks<'_>) {
+    hooks.on_move_with(EventPriority::Normal, true, |event| {
+        if event.from().block() != event.to().block() && is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_damage_with(EventPriority::Normal, true, |event| {
+        let attacker: Option<EntityInfo> = event.attacker().into();
+        let involved = [Some(event.victim()), attacker];
+        if involved
+            .into_iter()
+            .flatten()
+            .filter_map(|entity| Option::<PlayerId>::from(entity.player))
+            .any(is_frozen)
+        {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_block_break_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_block_place_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_interact_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+    hooks.on_interact_entity_with(EventPriority::Normal, true, |event| {
+        if is_frozen(event.player()) {
+            event.set_cancelled(true);
+        }
+    });
+}
+
+fn is_frozen(player: PlayerId) -> bool {
+    state::ArenaManager::get().is_ok_and(|manager| manager.is_frozen(player))
+}
+
+fn enqueue(item: Incoming<PlayerId>) {
     if let Ok(manager) = state::ArenaManager::get() {
         manager.push_incoming(item);
     }
@@ -45,7 +99,8 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
         .map_err(|error| format!("invalid config.toml: {error}"))?;
     let data_directory = PathBuf::from(context.data_directory().as_str());
     let store = store::ArenaStore::load(&data_directory.join(state::ARENAS_FILE))?;
-    state::ArenaManager::install(config, store, data_directory)?;
+    let lifecycle = minigame_api::lifecycle()?;
+    state::ArenaManager::install(config, store, data_directory, lifecycle)?;
     services::register::<arena_manager_api::managed::DynManagedMatches>(
         &context,
         arena_manager_api::managed::MANAGED_MATCHES,
@@ -63,7 +118,7 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
 steel_extension_api::export_extension! {
     name: "arena-manager",
     version: "0.1.0",
-    depends: ["world-cloner"],
+    depends: ["world-cloner", "minigame"],
     soft_depends: [],
     pre_init: pre_init,
     init: init,

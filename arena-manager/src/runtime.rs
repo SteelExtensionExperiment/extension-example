@@ -6,8 +6,16 @@
 //! the caller emits from the returned [`Emission`]s after releasing every lock.
 use std::collections::{BTreeMap, BTreeSet};
 
+use arena_manager_api::{
+    MatchFailed, MatchFinished, MatchId, MatchInfo, MatchPlayer, MatchState, Participant,
+};
+
+use steel_extension_api::{
+    inventory_snapshot::InventorySnapshot, log, players::Uuid, stabby::string::String as ApiString,
+};
+
 use crate::{
-    allocator::{Allocation, allocate},
+    allocator::{Allocation, allocate, pick_spawns},
     config::Config,
     host::Host,
     matches::{Effect, LeaveKind, Match, PlayerEvent, State},
@@ -15,15 +23,18 @@ use crate::{
     transfer::{Arrival, LobbyReturn, Progress},
     worlds::{WorldEvent, Worlds},
 };
-use arena_manager_api::{
-    MatchFailed, MatchFinished, MatchId, MatchInfo, MatchPlayer, MatchState, Participant,
-};
-use steel_extension_api::{
-    inventory_snapshot::InventorySnapshot, log, players::Uuid, stabby::string::String as ApiString,
-};
 
 /// Server tick rate. The host exposes none to extensions.
 const TICKS_PER_SECOND: u32 = 20;
+/// Big title shown to the last player standing during the lobby countdown.
+const WIN_TITLE: &str = r#"{"text":"You won!","color":"gold","bold":true}"#;
+/// Outlasts the one-second countdown refresh so the title never fades between updates.
+const WIN_TITLE_STAY_TICKS: i32 = 2 * TICKS_PER_SECOND.cast_signed();
+const TITLE_FADE_OUT_TICKS: i32 = 10;
+/// One second per number; the fade-out overlaps the next number, and the last one is gone soon
+/// after the start.
+const START_TITLE_STAY_TICKS: i32 = TICKS_PER_SECOND.cast_signed();
+const START_TITLE_SUBTITLE: &str = "The match starts soon";
 /// Idle worlds are checked for removal once per second.
 const CLEANUP_INTERVAL_TICKS: u64 = TICKS_PER_SECOND as u64;
 
@@ -202,9 +213,13 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
         .map_err(|rejection| rejection.to_string())?;
         let (arena, world_key, world_ready) = match allocation {
             Allocation::Existing { world, arena } => (arena, world, true),
-            Allocation::NewWorld { arena } => {
+            Allocation::NewWorld {
+                arena,
+                template,
+                reusable,
+            } => {
                 let key =
-                    self.request_world(host, ctx, request.game_type, &arena, request.managed)?;
+                    self.request_world(host, request.game_type, &arena, &template, reusable)?;
                 if request.managed {
                     self.last_arena
                         .insert(request.game_type.to_owned(), arena.clone());
@@ -212,12 +227,17 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                 (arena, key, false)
             }
         };
-        let spawns = ctx.store.arena(request.game_type, &arena)?.spawns.clone();
+        let spawns = pick_spawns(ctx.store.arena(request.game_type, &arena)?, players.len());
         let delay = u32::try_from(ctx.config.winner_return_delay_seconds).unwrap_or(u32::MAX);
+        let start_countdown = ctx
+            .store
+            .game_type(request.game_type)
+            .map_or(0, |entry| entry.start_countdown_seconds);
         let mut rules = Match::new(
             players.iter().map(|player| player.0),
             TICKS_PER_SECOND,
             delay,
+            start_countdown,
         )
         .ok_or("the tick rate must be above zero")?;
         if world_ready {
@@ -292,26 +312,15 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
         Ok(players)
     }
 
-    /// Clones the game type's template; the template must be configured and ready.
+    /// Clones the arena's template, which must be ready.
     fn request_world<H: Host<Player = P, Operation = O>>(
         &mut self,
         host: &H,
-        ctx: &Context<'_>,
         game_type: &str,
         arena: &str,
-        managed: bool,
+        template: &str,
+        reusable: bool,
     ) -> Result<String, String> {
-        let entry = ctx
-            .store
-            .game_type(game_type)
-            .ok_or_else(|| format!("unknown game type {game_type}"))?;
-        let template = if managed {
-            ctx.store.arena(game_type, arena)?.template.as_deref()
-        } else {
-            None
-        }
-        .or(entry.template.as_deref())
-        .ok_or_else(|| format!("game type {game_type} has no template; run /arena template"))?;
         let info = host
             .templates()?
             .into_iter()
@@ -329,7 +338,8 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                 ));
             }
         }
-        self.worlds.request_world(host, template, game_type, arena)
+        self.worlds
+            .request_world(host, template, game_type, arena, reusable)
     }
 
     /// Whether a match is using the arena.
@@ -338,6 +348,22 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
         self.records
             .iter()
             .any(|record| record.game_type == game_type && record.arena == arena)
+    }
+
+    /// Players frozen by a start countdown.
+    #[must_use]
+    pub fn frozen_players(&self) -> Vec<P> {
+        self.records
+            .iter()
+            .filter(|record| matches!(record.rules.state(), State::Countdown { .. }))
+            .flat_map(|record| {
+                record
+                    .members
+                    .iter()
+                    .map(|member| member.player)
+                    .filter(|player| record.rules.is_alive(*player))
+            })
+            .collect()
     }
 
     /// Snapshot of every current match.
@@ -481,7 +507,7 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
         }
     }
 
-    /// Places players while `Starting` and runs the countdown while `Ending`.
+    /// Places players while `Starting` and runs the countdowns of `Countdown` and `Ending`.
     fn advance_record<H: Host<Player = P, Operation = O>>(
         &mut self,
         host: &H,
@@ -522,7 +548,8 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                     message: reason.into(),
                 }),
             };
-            self.worlds.release_arena(&record.world_key, &record.arena);
+            self.worlds
+                .release_arena(&record.world_key, &record.game_type, &record.arena);
             for player in online {
                 self.return_after_match(host, ctx, player);
             }
@@ -574,16 +601,37 @@ impl<P: Copy + PartialEq + std::fmt::Debug, O: Copy + std::fmt::Debug> Runtime<P
                         self.waiting_respawn.push(H::uuid(player));
                     }
                 }
+                Effect::StartCountdown { seconds } => {
+                    let record = &self.records[index];
+                    let title = format!(r#"{{"text":"{seconds}","color":"yellow","bold":true}}"#);
+                    let times = (0, START_TITLE_STAY_TICKS, TITLE_FADE_OUT_TICKS);
+                    let alive = record
+                        .members
+                        .iter()
+                        .filter(|member| record.rules.is_alive(member.player));
+                    for member in alive {
+                        let sent =
+                            host.send_title(member.player, &title, START_TITLE_SUBTITLE, times);
+                        if let Err(error) = sent {
+                            log::warn(format!(
+                                "start countdown for {} failed: {error}",
+                                member.name
+                            ));
+                        }
+                    }
+                }
                 Effect::Countdown { winner, seconds } => {
-                    let text = format!("Returning to the lobby in {seconds}");
-                    if let Err(error) = host.send_action_bar(winner, &text) {
+                    let subtitle = format!("Returning to the lobby in {seconds}");
+                    let times = (0, WIN_TITLE_STAY_TICKS, TITLE_FADE_OUT_TICKS);
+                    if let Err(error) = host.send_title(winner, WIN_TITLE, &subtitle, times) {
                         log::warn(format!("countdown for the winner failed: {error}"));
                     }
                 }
                 Effect::MoveWinnerToLobby(player) => self.start_lobby_return(ctx, player),
                 Effect::ReleaseArena => {
                     let record = &self.records[index];
-                    self.worlds.release_arena(&record.world_key, &record.arena);
+                    self.worlds
+                        .release_arena(&record.world_key, &record.game_type, &record.arena);
                 }
                 Effect::Finished(results) => {
                     emissions.push(Emission::Finished(finished(&self.records[index], &results)));
@@ -676,7 +724,8 @@ fn finished<P: Copy + PartialEq>(
 fn match_state(state: State) -> MatchState {
     match state {
         State::Preparing => MatchState::Preparing,
-        State::Starting => MatchState::Starting,
+        // Reported as `Starting` so `arena-manager:match/v1` keeps its ABI (hunger-games O4).
+        State::Starting | State::Countdown { .. } => MatchState::Starting,
         State::Running => MatchState::Running,
         State::Ending { .. } | State::Finished | State::Failed => MatchState::Ending,
     }

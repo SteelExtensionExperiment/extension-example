@@ -1,10 +1,11 @@
 //! The arena worlds: cloned per match, removed once idle, counted toward the cap until fully gone.
 //!
 //! Every world and domain operation is polled once per call; nothing blocks.
-use crate::allocator::{WorldReadiness, WorldView, idle_worlds};
-use crate::host::{Host, OperationStatus};
 use std::borrow::{Borrow, BorrowMut};
 use std::collections::HashSet;
+
+use crate::allocator::{WorldReadiness, WorldView, idle_worlds};
+use crate::host::{Host, OperationStatus};
 
 /// Prefix of world domains and key namespaces: `arena<n>`.
 const DOMAIN_PREFIX: &str = "arena";
@@ -17,8 +18,7 @@ pub enum Pending<O> {
     Clone(O),
     Remove(O),
     RetryRemove,
-    Destroy(O),
-    RetryDestroy,
+    Retire(Option<O>),
 }
 
 impl<O> Pending<O> {
@@ -26,7 +26,7 @@ impl<O> Pending<O> {
         match self {
             Self::Clone(_) => WorldReadiness::Creating,
             Self::Remove(_) | Self::RetryRemove => WorldReadiness::Removing,
-            Self::Destroy(_) | Self::RetryDestroy => WorldReadiness::DestroyingDomain,
+            Self::Retire(_) => WorldReadiness::DestroyingDomain,
         }
     }
 }
@@ -59,7 +59,7 @@ pub enum WorldEvent {
     /// The clone failed. The world is gone and no longer counts toward the cap.
     CreateFailed {
         key: String,
-        game_type: String,
+        template: String,
         message: String,
     },
     /// A removal step failed; it is retried on the next poll or cleanup.
@@ -120,7 +120,7 @@ impl<O: Copy> ArenaWorld<O> {
                 OperationStatus::Failed(message) => {
                     events.push(WorldEvent::CreateFailed {
                         key: self.view.key.clone(),
-                        game_type: self.view.game_type.clone(),
+                        template: self.view.template.clone(),
                         message,
                     });
                     return false;
@@ -128,7 +128,7 @@ impl<O: Copy> ArenaWorld<O> {
             },
             Pending::Remove(operation) => match status(host, operation) {
                 OperationStatus::Pending => {}
-                OperationStatus::Ready => self.destroy_domain(host, events),
+                OperationStatus::Ready => return self.retire_domain(host, None, events),
                 OperationStatus::Failed(message) => {
                     events.push(self.cleanup_failed(message));
                     self.set(Pending::RetryRemove);
@@ -141,25 +141,26 @@ impl<O: Copy> ArenaWorld<O> {
                     .map_or(Pending::RetryRemove, Pending::Remove);
                 self.set(next);
             }
-            Pending::Destroy(operation) => match status(host, operation) {
-                OperationStatus::Pending => {}
-                OperationStatus::Ready => return false,
-                OperationStatus::Failed(message) => {
-                    events.push(self.cleanup_failed(message));
-                    self.set(Pending::RetryDestroy);
-                }
-            },
-            Pending::RetryDestroy => self.destroy_domain(host, events),
+            Pending::Retire(operation) => return self.retire_domain(host, operation, events),
         }
         true
     }
 
-    fn destroy_domain<H: Host<Operation = O>>(&mut self, host: &H, events: &mut Vec<WorldEvent>) {
-        let result = host.destroy_temporary_domain(&self.domain);
-        let next = self
-            .attempt(result, events)
-            .map_or(Pending::RetryDestroy, Pending::Destroy);
-        self.set(next);
+    fn retire_domain<H: Host<Operation = O>>(
+        &mut self,
+        host: &H,
+        mut operation: Option<O>,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
+        let result = host.retire_domain(&self.domain, &mut operation);
+        self.set(Pending::Retire(operation));
+        match result {
+            Ok(done) => !done,
+            Err(message) => {
+                events.push(self.cleanup_failed(message));
+                true
+            }
+        }
     }
 }
 
@@ -170,16 +171,17 @@ fn status<H: Host>(host: &H, operation: H::Operation) -> OperationStatus {
 }
 
 impl<O: Copy> Worlds<O> {
-    /// Clones `template` into a new world for `arena` and returns its key.
+    /// Clones `template` into a new world for `game_type`'s `arena` and returns its key.
     ///
-    /// The world starts `Creating` with `arena` reserved. A failed call changes nothing but the
-    /// counter.
+    /// The world starts `Creating` with that arena reserved. A failed call changes nothing but the
+    /// counter. A world that is not `reusable` is removed once its match ends.
     pub fn request_world<H: Host<Operation = O>>(
         &mut self,
         host: &H,
         template: &str,
         game_type: &str,
         arena: &str,
+        reusable: bool,
     ) -> Result<String, String> {
         let domain = format!("{DOMAIN_PREFIX}{}", self.next_domain_id);
         self.next_domain_id += 1;
@@ -188,9 +190,10 @@ impl<O: Copy> Worlds<O> {
         self.worlds.push(ArenaWorld {
             view: WorldView {
                 key: key.clone(),
-                game_type: game_type.to_owned(),
+                template: template.to_owned(),
                 readiness: WorldReadiness::Creating,
-                busy: HashSet::from([arena.to_owned()]),
+                busy: HashSet::from([(game_type.to_owned(), arena.to_owned())]),
+                reusable,
             },
             domain,
             pending: Some(Pending::Clone(operation)),
@@ -198,10 +201,13 @@ impl<O: Copy> Worlds<O> {
         Ok(key)
     }
 
-    /// Ends `arena`'s match in the world.
-    pub fn release_arena(&mut self, world_key: &str, arena: &str) {
+    /// Ends the match of `game_type`'s `arena` in the world.
+    pub fn release_arena(&mut self, world_key: &str, game_type: &str, arena: &str) {
         if let Some(world) = self.world_mut(world_key) {
-            world.view.busy.remove(arena);
+            world
+                .view
+                .busy
+                .remove(&(game_type.to_owned(), arena.to_owned()));
         }
     }
 
@@ -250,7 +256,7 @@ mod tests {
             Some(
                 Pending::Clone(operation)
                 | Pending::Remove(operation)
-                | Pending::Destroy(operation),
+                | Pending::Retire(Some(operation)),
             ) => operation,
             other => panic!("no operation in flight: {other:?}"),
         }
@@ -267,7 +273,9 @@ mod tests {
     }
 
     fn ready_world(host: &FakeHost, worlds: &mut Worlds<Operation>) -> String {
-        let key = worlds.request_world(host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         finish_first(host, worlds, OperationStatus::Ready);
         key
     }
@@ -282,13 +290,15 @@ mod tests {
         let mut worlds = Worlds::default();
         let first = ready_world(&host, &mut worlds);
         assert_eq!(first, "arena0:map");
-        worlds.release_arena(&first, ARENA);
+        worlds.release_arena(&first, GAME, ARENA);
         worlds.start_cleanup(&host);
         finish_first(&host, &mut worlds, OperationStatus::Ready);
         finish_first(&host, &mut worlds, OperationStatus::Ready);
         assert!(worlds.worlds.is_empty());
 
-        let second = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let second = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         assert_eq!(second, "arena1:map");
     }
 
@@ -297,7 +307,7 @@ mod tests {
         let host = FakeHost::default();
         host.fail("clone_world", "no cloner");
         let mut worlds = Worlds::default();
-        let result = worlds.request_world(&host, TEMPLATE, GAME, ARENA);
+        let result = worlds.request_world(&host, TEMPLATE, GAME, ARENA, true);
         assert_eq!(result, Err("no cloner".to_owned()));
         assert!(worlds.worlds.is_empty());
     }
@@ -306,13 +316,15 @@ mod tests {
     fn async_clone_failure_drops_the_world() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        let key = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         let events = finish_first(&host, &mut worlds, failed("disk full"));
         assert_eq!(
             events,
             [WorldEvent::CreateFailed {
                 key,
-                game_type: GAME.to_owned(),
+                template: TEMPLATE.to_owned(),
                 message: "disk full".to_owned()
             }]
         );
@@ -323,7 +335,9 @@ mod tests {
     fn lost_clone_operation_counts_as_failed() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         host.state.borrow_mut().operations.clear();
         let events = worlds.poll(&host);
         assert!(matches!(events[..], [WorldEvent::CreateFailed { .. }]));
@@ -334,9 +348,16 @@ mod tests {
     fn clone_becomes_ready_once_finished() {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
-        let key = worlds.request_world(&host, TEMPLATE, GAME, ARENA).unwrap();
+        let key = worlds
+            .request_world(&host, TEMPLATE, GAME, ARENA, true)
+            .unwrap();
         assert_eq!(worlds.worlds[0].view.readiness, WorldReadiness::Creating);
-        assert!(worlds.worlds[0].view.busy.contains(ARENA));
+        assert!(
+            worlds.worlds[0]
+                .view
+                .busy
+                .contains(&(GAME.to_owned(), ARENA.to_owned()))
+        );
         assert_eq!(worlds.poll(&host), []);
         assert_eq!(worlds.worlds[0].view.readiness, WorldReadiness::Creating);
 
@@ -360,7 +381,7 @@ mod tests {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
         let key = ready_world(&host, &mut worlds);
-        worlds.release_arena(&key, ARENA);
+        worlds.release_arena(&key, GAME, ARENA);
         assert_eq!(worlds.start_cleanup(&host), []);
         assert_eq!(worlds.worlds[0].view.readiness, WorldReadiness::Removing);
 
@@ -389,7 +410,7 @@ mod tests {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
         let key = ready_world(&host, &mut worlds);
-        worlds.release_arena(&key, ARENA);
+        worlds.release_arena(&key, GAME, ARENA);
         worlds.start_cleanup(&host);
 
         let events = finish_first(&host, &mut worlds, failed("busy"));
@@ -425,7 +446,7 @@ mod tests {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
         let key = ready_world(&host, &mut worlds);
-        worlds.release_arena(&key, ARENA);
+        worlds.release_arena(&key, GAME, ARENA);
         worlds.start_cleanup(&host);
         finish_first(&host, &mut worlds, OperationStatus::Ready);
 
@@ -449,7 +470,7 @@ mod tests {
         let host = FakeHost::default();
         let mut worlds = Worlds::default();
         let key = ready_world(&host, &mut worlds);
-        worlds.release_arena(&key, ARENA);
+        worlds.release_arena(&key, GAME, ARENA);
         host.fail("remove_world", "no cloner");
         let events = worlds.start_cleanup(&host);
         assert!(matches!(events[..], [WorldEvent::CleanupFailed { .. }]));
@@ -466,7 +487,7 @@ mod tests {
         let mut worlds = Worlds::default();
         let key = ready_world(&host, &mut worlds);
         assert_eq!(idle_worlds(&worlds.worlds).count(), 0);
-        worlds.release_arena(&key, ARENA);
+        worlds.release_arena(&key, GAME, ARENA);
         assert_eq!(idle_worlds(&worlds.worlds).count(), 1);
     }
 }

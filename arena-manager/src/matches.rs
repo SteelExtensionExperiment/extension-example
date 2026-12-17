@@ -1,9 +1,12 @@
 //! Match state machine. Pure: the caller feeds events and executes the returned [`Effect`]s.
 //!
 //! ```text
-//! Preparing -> Starting -> Running -> Ending -> Finished
-//!      \___________\___________________________/-> Failed (before Running)
+//! Preparing -> Starting -> [Countdown ->] Running -> Ending -> Finished
+//!      \___________\-> Failed (before Countdown)
 //! ```
+//!
+//! `Countdown` only exists with a start countdown above zero. Players stay frozen in it, but it
+//! resolves deaths and quits like `Running`.
 //!
 //! Deaths and quits are resolved in batches drained once per server tick (research R8), so
 //! "simultaneous" means "same batch" and the outcome does not depend on handler order.
@@ -30,6 +33,10 @@ pub struct PlayerEvent<K> {
 pub enum State {
     Preparing,
     Starting,
+    /// Everyone is placed; frozen until the start countdown elapses.
+    Countdown {
+        remaining_ticks: u32,
+    },
     Running,
     /// Winner decided; counting down to the move to the lobby.
     Ending {
@@ -42,6 +49,8 @@ pub enum State {
 /// Work the caller must carry out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect<K> {
+    /// Show every remaining player the seconds left before the match starts.
+    StartCountdown { seconds: u32 },
     /// Move a dead or disconnected player to the lobby now.
     SendToLobby(K),
     /// Show the winner the seconds left before the move to the lobby.
@@ -70,6 +79,7 @@ pub struct Match<K> {
     players: Vec<Participant<K>>,
     ticks_per_second: NonZeroU32,
     winner_return_delay_seconds: u32,
+    start_countdown_seconds: u32,
 }
 
 impl<K: Copy + PartialEq> Match<K> {
@@ -79,6 +89,7 @@ impl<K: Copy + PartialEq> Match<K> {
         players: impl IntoIterator<Item = K>,
         ticks_per_second: u32,
         winner_return_delay_seconds: u32,
+        start_countdown_seconds: u32,
     ) -> Option<Self> {
         Some(Self {
             state: State::Preparing,
@@ -93,6 +104,7 @@ impl<K: Copy + PartialEq> Match<K> {
                 .collect(),
             ticks_per_second: NonZeroU32::new(ticks_per_second)?,
             winner_return_delay_seconds,
+            start_countdown_seconds,
         })
     }
 
@@ -119,7 +131,8 @@ impl<K: Copy + PartialEq> Match<K> {
         }
     }
 
-    /// A player stands at their spawn. When all are placed, `Starting` -> `Running`.
+    /// A player stands at their spawn. When all are placed, `Starting` -> `Countdown`, or
+    /// `Running` without a start countdown.
     pub fn player_placed(&mut self, player: K) {
         if self.state != State::Starting {
             return;
@@ -127,9 +140,17 @@ impl<K: Copy + PartialEq> Match<K> {
         if let Some(participant) = self.players.iter_mut().find(|p| p.key == player) {
             participant.placed = true;
         }
-        if self.players.iter().all(|p| p.placed) {
-            self.state = State::Running;
+        if !self.players.iter().all(|p| p.placed) {
+            return;
         }
+        let remaining_ticks = self
+            .start_countdown_seconds
+            .saturating_mul(self.ticks_per_second.get());
+        self.state = if remaining_ticks == 0 {
+            State::Running
+        } else {
+            State::Countdown { remaining_ticks }
+        };
     }
 
     /// Cancels a match that has not started running (clone failed, player not ready).
@@ -148,7 +169,7 @@ impl<K: Copy + PartialEq> Match<K> {
 
     /// Resolves one drained batch of deaths and quits.
     ///
-    /// Before `Running` any event of a participant cancels the match. Once a winner is decided
+    /// Before `Countdown` any event of a participant cancels the match. Once a winner is decided
     /// further events are ignored: the outcomes are final.
     pub fn resolve(&mut self, events: &[PlayerEvent<K>]) -> Vec<Effect<K>> {
         match self.state {
@@ -158,16 +179,38 @@ impl<K: Copy + PartialEq> Match<K> {
                 }
                 Vec::new()
             }
-            State::Running => self.resolve_running(events),
+            State::Countdown { .. } | State::Running => self.resolve_running(events),
             State::Ending { .. } | State::Finished | State::Failed => Vec::new(),
         }
     }
 
     /// One server tick has passed.
     pub fn tick(&mut self) -> Vec<Effect<K>> {
-        let State::Ending { remaining_ticks } = self.state else {
-            return Vec::new();
+        match self.state {
+            State::Countdown { remaining_ticks } => self.tick_countdown(remaining_ticks),
+            State::Ending { remaining_ticks } => self.tick_ending(remaining_ticks),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Shows the full seconds left at the start of each second, then starts the match.
+    fn tick_countdown(&mut self, remaining_ticks: u32) -> Vec<Effect<K>> {
+        let mut effects = Vec::new();
+        if remaining_ticks.is_multiple_of(self.ticks_per_second.get()) {
+            effects.push(Effect::StartCountdown {
+                seconds: remaining_ticks / self.ticks_per_second,
+            });
+        }
+        let remaining_ticks = remaining_ticks.saturating_sub(1);
+        self.state = if remaining_ticks == 0 {
+            State::Running
+        } else {
+            State::Countdown { remaining_ticks }
         };
+        effects
+    }
+
+    fn tick_ending(&mut self, remaining_ticks: u32) -> Vec<Effect<K>> {
         let remaining_ticks = remaining_ticks.saturating_sub(1);
         self.state = State::Ending { remaining_ticks };
         let mut effects = Vec::new();
@@ -276,6 +319,7 @@ mod tests {
 
     const TPS: u32 = 4;
     const DELAY_SECONDS: u32 = 2;
+    const COUNTDOWN_SECONDS: u32 = 3;
 
     fn death(player: u8) -> PlayerEvent<u8> {
         PlayerEvent {
@@ -292,7 +336,7 @@ mod tests {
     }
 
     fn running(players: &[u8], delay_seconds: u32) -> Match<u8> {
-        let mut m = Match::new(players.iter().copied(), TPS, delay_seconds).unwrap();
+        let mut m = Match::new(players.iter().copied(), TPS, delay_seconds, 0).unwrap();
         m.world_ready();
         for &p in players {
             m.player_placed(p);
@@ -317,14 +361,83 @@ mod tests {
         all
     }
 
+    /// All of `players` placed with a start countdown of [`COUNTDOWN_SECONDS`].
+    fn counting_down(players: &[u8]) -> Match<u8> {
+        let mut m = Match::new(
+            players.iter().copied(),
+            TPS,
+            DELAY_SECONDS,
+            COUNTDOWN_SECONDS,
+        )
+        .unwrap();
+        m.world_ready();
+        for &p in players {
+            m.player_placed(p);
+        }
+        m
+    }
+
+    #[test]
+    fn start_countdown_shows_each_second_then_runs() {
+        let mut m = counting_down(&[1, 2]);
+        let mut shown = Vec::new();
+        for _ in 0..(COUNTDOWN_SECONDS * TPS) {
+            assert!(matches!(m.state(), State::Countdown { .. }));
+            shown.extend(m.tick().into_iter().map(|e| match e {
+                Effect::StartCountdown { seconds } => seconds,
+                other => panic!("unexpected {other:?}"),
+            }));
+        }
+        assert_eq!(shown, [3, 2, 1]);
+        assert_eq!(m.state(), State::Running);
+    }
+
+    #[test]
+    fn quit_during_countdown_is_a_loss_and_the_match_goes_on() {
+        let mut m = counting_down(&[1, 2, 3]);
+        assert_eq!(m.resolve(&[quit(1)]), [Effect::SendToLobby(1)]);
+        assert!(matches!(m.state(), State::Countdown { .. }));
+        assert!(!m.is_alive(1));
+        // The last two leaving together end it at once, as in `Running`.
+        let effects = m.resolve(&[death(2), death(3)]);
+        assert_eq!(
+            finished_result(&effects),
+            Some(&vec![
+                (1, Outcome::Lost),
+                (2, Outcome::Draw),
+                (3, Outcome::Draw)
+            ])
+        );
+    }
+
+    #[test]
+    fn death_during_countdown_leaving_one_player_starts_the_winner_countdown() {
+        let mut m = counting_down(&[1, 2]);
+        let effects = m.resolve(&[death(1)]);
+        assert_eq!(
+            effects,
+            [
+                Effect::SendToLobby(1),
+                Effect::Countdown {
+                    winner: 2,
+                    seconds: DELAY_SECONDS
+                }
+            ]
+        );
+        assert!(
+            m.fail("late").is_empty(),
+            "a counting-down match is not cancelled"
+        );
+    }
+
     #[test]
     fn rejects_zero_tick_rate() {
-        assert!(Match::new([1u8, 2], 0, DELAY_SECONDS).is_none());
+        assert!(Match::new([1u8, 2], 0, DELAY_SECONDS, 0).is_none());
     }
 
     #[test]
     fn starts_running_only_when_everyone_is_placed() {
-        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS).unwrap();
+        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS, 0).unwrap();
         m.player_placed(1);
         assert_eq!(m.state(), State::Preparing);
         m.world_ready();
@@ -454,8 +567,8 @@ mod tests {
     fn death_or_quit_before_running_cancels_without_outcomes() {
         for kind in [LeaveKind::Death, LeaveKind::Quit] {
             let event = PlayerEvent { player: 1, kind };
-            let mut preparing = Match::new([1u8, 2], TPS, DELAY_SECONDS).unwrap();
-            let mut starting = Match::new([1u8, 2], TPS, DELAY_SECONDS).unwrap();
+            let mut preparing = Match::new([1u8, 2], TPS, DELAY_SECONDS, 0).unwrap();
+            let mut starting = Match::new([1u8, 2], TPS, DELAY_SECONDS, 0).unwrap();
             starting.world_ready();
             for m in [&mut preparing, &mut starting] {
                 let effects = m.resolve(&[event]);
@@ -469,7 +582,7 @@ mod tests {
 
     #[test]
     fn strangers_before_running_do_not_cancel() {
-        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS).unwrap();
+        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS, 0).unwrap();
         assert_eq!(m.resolve(&[death(9)]), []);
         assert_eq!(m.state(), State::Preparing);
     }
@@ -538,7 +651,7 @@ mod tests {
 
     #[test]
     fn failure_is_reported_once() {
-        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS).unwrap();
+        let mut m = Match::new([1u8, 2], TPS, DELAY_SECONDS, 0).unwrap();
         assert!(matches!(m.fail("clone failed")[0], Effect::Failed { .. }));
         assert_eq!(m.fail("again"), []);
         assert_eq!(m.resolve(&[death(1)]), []);

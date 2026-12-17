@@ -1,4 +1,5 @@
-//! One queue per game type, with the rule that a player is in at most one queue.
+//! One queue per game type, with the rule that a player is in at most one queue, and the fill
+//! wait of each queue that has reached its minimum but not its maximum.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -24,12 +25,33 @@ pub(crate) struct Formed<P> {
     pub players: Vec<P>,
 }
 
-/// Both maps live in one struct so they cannot disagree.
+/// Match size of one game type. Exact mode is `min == max`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Size {
+    pub min: usize,
+    pub max: usize,
+    /// Ticks between reaching `min` and the start with fewer than `max` players.
+    pub wait_ticks: u64,
+}
+
+/// What one [`Queues::form`] did to one queue.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step<P> {
+    Formed(Formed<P>),
+    /// The queue reached its minimum; the wait runs from this tick.
+    WaitStarted(String),
+    /// The queue fell below its minimum during the wait.
+    WaitCancelled(String),
+}
+
+/// The maps live in one struct so they cannot disagree.
 #[derive(Debug)]
 pub(crate) struct Queues<P> {
     /// Name order makes formation order deterministic.
     by_game_type: BTreeMap<String, VecDeque<P>>,
     of_player: HashMap<P, String>,
+    /// Tick at which each running fill wait started. A wait exists only for a non-empty queue.
+    wait_started: HashMap<String, u64>,
 }
 
 impl<P> Default for Queues<P> {
@@ -37,6 +59,7 @@ impl<P> Default for Queues<P> {
         Self {
             by_game_type: BTreeMap::new(),
             of_player: HashMap::new(),
+            wait_started: HashMap::new(),
         }
     }
 }
@@ -67,6 +90,7 @@ impl<P: Copy + Eq + Hash> Queues<P> {
             queue.retain(|queued| *queued != player);
             if queue.is_empty() {
                 self.by_game_type.remove(&game_type);
+                self.wait_started.remove(&game_type);
             }
         }
         Some(game_type)
@@ -103,8 +127,21 @@ impl<P: Copy + Eq + Hash> Queues<P> {
             .copied()
     }
 
+    /// Tick at which the game type's fill wait started, if one runs.
+    pub(crate) fn wait_started(&self, game_type: &str) -> Option<u64> {
+        self.wait_started.get(game_type).copied()
+    }
+
+    /// Every running fill wait with its start tick.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = (&str, u64)> + '_ {
+        self.wait_started
+            .iter()
+            .map(|(game_type, started)| (game_type.as_str(), *started))
+    }
+
     /// Empties one queue, returning its players in order.
     pub(crate) fn clear_game_type(&mut self, game_type: &str) -> Vec<P> {
+        self.wait_started.remove(game_type);
         let Some(queue) = self.by_game_type.remove(game_type) else {
             return Vec::new();
         };
@@ -117,36 +154,62 @@ impl<P: Copy + Eq + Hash> Queues<P> {
     /// Empties every queue, returning all players.
     pub(crate) fn clear_all(&mut self) -> Vec<P> {
         self.of_player.clear();
+        self.wait_started.clear();
         std::mem::take(&mut self.by_game_type)
             .into_values()
             .flatten()
             .collect()
     }
 
-    /// Pops the first N players of every queue that holds at least N, in game type name order.
-    /// `players_needed` gives N per game type; `None` or 0 leaves that queue alone.
+    /// Applies the size rules at tick `now` to every queue, in game type name order:
+    /// while a queue holds `max` players they form a match and its wait ends; a queue at `min`
+    /// starts a wait, one below `min` cancels it, and a wait that ran `wait_ticks` forms a match
+    /// with the oldest `min(len, max)` players. `size_of` gives `None` for an unknown game type,
+    /// which leaves its queue alone.
     pub(crate) fn form(
         &mut self,
-        players_needed: impl Fn(&str) -> Option<usize>,
-    ) -> Vec<Formed<P>> {
-        let mut formed = Vec::new();
+        now: u64,
+        size_of: impl Fn(&str) -> Option<Size>,
+    ) -> Vec<Step<P>> {
+        let mut steps = Vec::new();
         for (game_type, queue) in &mut self.by_game_type {
-            let Some(needed) = players_needed(game_type).filter(|needed| *needed > 0) else {
+            let Some(size) = size_of(game_type).filter(|size| size.max > 0) else {
                 continue;
             };
-            while queue.len() >= needed {
-                let players: Vec<P> = queue.drain(..needed).collect();
+            let mut take = |queue: &mut VecDeque<P>, count: usize| {
+                let players: Vec<P> = queue.drain(..count).collect();
                 for player in &players {
                     self.of_player.remove(player);
                 }
-                formed.push(Formed {
+                steps.push(Step::Formed(Formed {
                     game_type: game_type.clone(),
                     players,
-                });
+                }));
+            };
+            while queue.len() >= size.max {
+                take(queue, size.max);
+                self.wait_started.remove(game_type);
+            }
+            let reached = !queue.is_empty() && queue.len() >= size.min;
+            match self.wait_started.get(game_type).copied() {
+                Some(started) if reached && now.saturating_sub(started) >= size.wait_ticks => {
+                    take(queue, queue.len().min(size.max));
+                    self.wait_started.remove(game_type);
+                }
+                Some(_) if reached => {}
+                Some(_) => {
+                    self.wait_started.remove(game_type);
+                    steps.push(Step::WaitCancelled(game_type.clone()));
+                }
+                None if reached => {
+                    self.wait_started.insert(game_type.clone(), now);
+                    steps.push(Step::WaitStarted(game_type.clone()));
+                }
+                None => {}
             }
         }
         self.by_game_type.retain(|_, queue| !queue.is_empty());
-        formed
+        steps
     }
 }
 
@@ -154,8 +217,38 @@ impl<P: Copy + Eq + Hash> Queues<P> {
 mod tests {
     use super::*;
 
-    fn needs(n: usize) -> impl Fn(&str) -> Option<usize> {
-        move |_| Some(n)
+    const WAIT: u64 = 100;
+
+    fn needs(n: usize) -> impl Fn(&str) -> Option<Size> {
+        range(n, n)
+    }
+
+    fn range(min: usize, max: usize) -> impl Fn(&str) -> Option<Size> {
+        move |_| {
+            Some(Size {
+                min,
+                max,
+                wait_ticks: WAIT,
+            })
+        }
+    }
+
+    fn formed(steps: Vec<Step<u8>>) -> Vec<Formed<u8>> {
+        steps
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Formed(formed) => Some(formed),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn queued(players: impl IntoIterator<Item = u8>) -> Queues<u8> {
+        let mut queues = Queues::default();
+        for player in players {
+            queues.join(player, "a");
+        }
+        queues
     }
 
     #[test]
@@ -186,7 +279,7 @@ mod tests {
         for player in 1..=5 {
             queues.join(player, "a");
         }
-        let formed = queues.form(needs(2));
+        let formed = formed(queues.form(0, needs(2)));
         assert_eq!(
             formed,
             vec![
@@ -211,8 +304,7 @@ mod tests {
         queues.join(2, "a");
         queues.join(3, "b");
         queues.join(4, "a");
-        let order: Vec<_> = queues
-            .form(needs(2))
+        let order: Vec<_> = formed(queues.form(0, needs(2)))
             .into_iter()
             .map(|formed| formed.game_type)
             .collect();
@@ -234,8 +326,8 @@ mod tests {
         for player in 1..=3 {
             queues.join(player, "a");
         }
-        assert_eq!(queues.form(needs(4)), vec![]);
-        assert_eq!(queues.form(needs(3)).len(), 1);
+        assert_eq!(queues.form(0, needs(4)), vec![]);
+        assert_eq!(formed(queues.form(0, needs(3))).len(), 1);
     }
 
     #[test]
@@ -248,5 +340,95 @@ mod tests {
         assert_eq!(queues.clear_game_type("a"), vec![2]);
         assert_eq!(queues.position(2), None);
         assert_eq!(queues.clear_all(), vec![3]);
+    }
+
+    #[test]
+    fn exact_mode_forms_at_the_count_and_never_waits() {
+        let mut queues = queued(1..=3);
+        assert_eq!(queues.form(0, needs(4)), vec![]);
+        assert_eq!(queues.wait_started("a"), None);
+        queues.join(4, "a");
+        assert_eq!(
+            formed(queues.form(1, needs(4)))[0].players,
+            vec![1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn reaching_min_starts_the_wait_and_its_end_forms_with_everyone_queued() {
+        let mut queues = queued(1..=2);
+        assert_eq!(queues.form(0, range(3, 5)), vec![]);
+        queues.join(3, "a");
+        assert_eq!(
+            queues.form(10, range(3, 5)),
+            vec![Step::WaitStarted("a".into())]
+        );
+        assert_eq!(queues.form(10 + WAIT - 1, range(3, 5)), vec![]);
+        assert_eq!(
+            formed(queues.form(10 + WAIT, range(3, 5)))[0].players,
+            vec![1, 2, 3]
+        );
+        assert_eq!(queues.wait_started("a"), None);
+    }
+
+    #[test]
+    fn reaching_max_during_the_wait_forms_at_once_and_the_rest_wait_anew() {
+        let mut queues = queued(1..=3);
+        queues.form(0, range(3, 4));
+        for player in 4..=7 {
+            queues.join(player, "a");
+        }
+        let steps = queues.form(1, range(3, 4));
+        assert_eq!(formed(steps)[0].players, vec![1, 2, 3, 4]);
+        assert_eq!(
+            queues.wait_started("a"),
+            Some(1),
+            "5, 6, 7 reached min again"
+        );
+    }
+
+    #[test]
+    fn falling_below_min_cancels_the_wait() {
+        let mut queues = queued(1..=3);
+        queues.form(0, range(3, 5));
+        queues.leave(2);
+        assert_eq!(
+            queues.form(WAIT, range(3, 5)),
+            vec![Step::WaitCancelled("a".into())]
+        );
+        queues.join(2, "a");
+        assert_eq!(
+            queues.form(WAIT + 1, range(3, 5)),
+            vec![Step::WaitStarted("a".into())],
+            "reaching min again starts a fresh wait"
+        );
+    }
+
+    #[test]
+    fn a_late_joiner_does_not_restart_the_wait() {
+        let mut queues = queued(1..=3);
+        queues.form(0, range(3, 5));
+        queues.join(4, "a");
+        assert_eq!(queues.form(WAIT / 2, range(3, 5)), vec![]);
+        assert_eq!(queues.wait_started("a"), Some(0));
+        assert_eq!(
+            formed(queues.form(WAIT, range(3, 5)))[0].players,
+            vec![1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn emptying_a_queue_drops_its_wait() {
+        let mut queues = queued(1..=3);
+        queues.form(0, range(3, 5));
+        assert_eq!(queues.clear_game_type("a").len(), 3);
+        for player in 1..=3 {
+            queues.join(player, "a");
+        }
+        assert_eq!(
+            queues.form(WAIT, range(3, 5)),
+            vec![Step::WaitStarted("a".into())],
+            "the old wait does not carry over"
+        );
     }
 }

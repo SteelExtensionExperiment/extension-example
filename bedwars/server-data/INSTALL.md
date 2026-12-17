@@ -1,6 +1,6 @@
 # Run Steel Bedwars
 
-Extract the Linux x86-64 archive into an empty directory on the server. Run `./steel` from that directory. The archive includes the server executable, five native extensions and the Shorten map. On first startup, Steel creates the remaining server configuration and save data.
+Extract the Linux x86-64 archive into an empty directory on the server. Run `./steel` from that directory. The archive includes the server executable, six native extensions and the Shorten map. On first startup, Steel creates the remaining server configuration and save data.
 
 Players spawn in the glass waiting room at (0.5, 150, 50.5). Right-click a sign to join Solo, Doubles, Triples or Squads. Two players can start a Solo match. Six can start Triples. You can also join with `/queue join bedwars-solo` or `/queue join bedwars-triples`. Each match gets a fresh copy of the arena.
 
@@ -13,7 +13,7 @@ unzip -o steel-bedwars-update.zip
 ./steel
 ```
 
-The update installs the executable and all five matching extensions. It includes the new lobby world, its spawn and signs, and Shorten’s corrected diamond generator positions. It leaves player profiles, statistics, Quick Buy preferences and queue open/closed state in place.
+The update installs the executable and all six matching extensions. It includes the new lobby world, its spawn and signs, and Shorten’s corrected diamond generator positions. It leaves player profiles, statistics, Quick Buy preferences and queue open/closed state in place.
 
 ### Customized servers
 

@@ -8,10 +8,10 @@ Arena-manager provides the service and emits the actions. It does **not** depend
 
 | Method | Behavior |
 | --- | --- |
-| `start_match(server, StartRequest) -> ApiResult<MatchId>` | Synchronous rejection: unknown game type, no complete arena for the player count, a player offline, not ready or already in a match, no capacity (world limit reached and every arena busy), template Failed or Loading. Otherwise returns the id; the world may still be created afterwards. |
-| `matches(server) -> ApiVec<MatchInfo>` | Snapshot: id, game type, arena, world key, state, players with alive flag. |
+| `start_match(server, StartRequest) -> ApiResult<MatchId>` | Synchronous rejection: unknown game type, no complete arena with at least as many slots as players, no template for any fitting arena, a player offline, not ready or already in a match, no capacity (world limit reached and every arena busy), template Failed or Loading. Otherwise returns the id; the world may still be created afterwards. |
+| `matches(server) -> ApiVec<MatchInfo>` | Snapshot: id, game type, arena, world key, state, players with alive flag. The start countdown is reported as `Starting` (hunger-games O4). |
 | `game_types(server) -> ApiVec<ApiString>` | Game types that have at least one arena. |
-| `can_host(server, game_type, players) -> bool` | Whether a complete arena for that player count exists. |
+| `can_host(server, game_type, players) -> bool` | Whether a complete arena with at least `players` slots exists (hunger-games A2). |
 
 ## Actions (up: arena-manager emits, anyone listens)
 

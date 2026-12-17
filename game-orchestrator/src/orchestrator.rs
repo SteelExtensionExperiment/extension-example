@@ -4,27 +4,43 @@
 //! players who are affected without having typed anything, so the host glue can send them after
 //! every lock is released.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+};
 
 use arena_manager_api::MatchId;
+
 use steel_extension_api::{inventory_snapshot::InventorySnapshot, players::Uuid};
 
 use crate::{
     access::{Access, GameAccess, JoinRefusal, TICKS_PER_SECOND},
     config::Config,
     kits::{self, Kit},
-    queues::{Formed, Joined, Queues},
+    queues::{Formed, Joined, Queues, Step},
     signs::{SignKind, SignPos, validate},
-    store::{GameType, MIN_PLAYERS, Store, StoreError},
+    store::{
+        DEFAULT_FILL_WAIT_SECONDS, GameType, MIN_FILL_WAIT_SECONDS, MIN_PLAYERS, Store, StoreError,
+    },
 };
 
 const SECONDS_PER_MINUTE: u64 = 60;
+/// Queued players are told each of the last this many seconds of a fill wait.
+const COUNTDOWN_SECONDS: u64 = 5;
 
 /// A message for a player who did not trigger it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
     pub to: Uuid,
     pub text: String,
+}
+
+/// One second of a fill-wait countdown, shown to a queued player as a title.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CountdownTitle {
+    pub to: Uuid,
+    pub seconds: u64,
+    pub game_type: String,
 }
 
 fn notices(players: Vec<Uuid>, text: &str) -> Vec<Notice> {
@@ -122,7 +138,7 @@ impl Orchestrator {
         let needed = self
             .store
             .game_type(game_type)
-            .map_or(0, |found| found.players);
+            .map_or_else(String::new, GameType::players_text);
         match self.queues.join(player, game_type) {
             Joined::AlreadyQueued => Err(JoinRefusal::AlreadyQueued(game_type.to_owned())),
             Joined::Queued {
@@ -268,8 +284,31 @@ impl Orchestrator {
         Ok(format!("your kit for {game_type} is {kit}"))
     }
 
+    /// Ticks left of the game type's fill wait, if one runs.
+    fn wait_ticks_left(&self, found: &GameType, now: u64) -> Option<u64> {
+        let started = self.queues.wait_started(&found.name)?;
+        Some(
+            found
+                .wait_ticks()
+                .saturating_sub(now.saturating_sub(started)),
+        )
+    }
+
+    /// `n/max`, `(min m)` when the game type has a minimum, and the fill wait left.
+    fn fill_text(&self, found: &GameType, now: u64) -> String {
+        let queued = self.queues.queue(&found.name).count();
+        let mut text = format!("{queued}/{}", found.players);
+        if !found.is_exact() {
+            let _ = write!(text, " (min {})", found.min_players);
+        }
+        if let Some(left) = self.wait_ticks_left(found, now) {
+            let _ = write!(text, ", starts in {} s", left.div_ceil(TICKS_PER_SECOND));
+        }
+        text
+    }
+
     /// `/queue` for a player.
-    pub(crate) fn queue_status(&self, player: Uuid) -> Vec<String> {
+    pub(crate) fn queue_status(&self, player: Uuid, now: u64) -> Vec<String> {
         if let Some((id, game_type)) = self.match_of(player) {
             return vec![format!("you are in match #{id} of {game_type}")];
         }
@@ -287,17 +326,17 @@ impl Orchestrator {
                     .filter(|p| p.game_type == game_type)
                     .map(|p| p.players.len())
                     .sum::<usize>();
-            let needed = self
+            let fill = self
                 .store
                 .game_type(game_type)
-                .map_or(0, |found| found.players);
+                .map_or_else(String::new, |found| self.fill_text(found, now));
             let kit = self
                 .store
                 .choices
                 .get(&(player, game_type.to_owned()))
                 .map_or("none chosen", String::as_str);
             return vec![format!(
-                "queued for {game_type}: position {position}, {needed} players needed, kit {kit}"
+                "queued for {game_type}: position {position}, {fill} players, kit {kit}"
             )];
         }
         let mut lines = vec!["you are not queued".to_owned()];
@@ -306,14 +345,7 @@ impl Orchestrator {
                 .game_types
                 .iter()
                 .filter(|found| found.enabled)
-                .map(|found| {
-                    format!(
-                        "{}: {} queued, {} players needed",
-                        found.name,
-                        self.queued(&found.name).count(),
-                        found.players
-                    )
-                }),
+                .map(|found| format!("{}: {} players", found.name, self.fill_text(found, now))),
         );
         lines
     }
@@ -433,6 +465,15 @@ impl Orchestrator {
         Ok(())
     }
 
+    fn check_min_players(game_type: &str, min_players: u32, players: u32) -> Result<(), String> {
+        if !(MIN_PLAYERS..=players).contains(&min_players) {
+            return Err(format!(
+                "the minimum of {game_type} must be between {MIN_PLAYERS} and {players}"
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_game_type(&mut self, name: &str, players: u32) -> Result<String, String> {
         if self.store.game_type(name).is_some() {
             return Err(format!("game type {name} already exists"));
@@ -441,6 +482,8 @@ impl Orchestrator {
         self.store.game_types.push(GameType {
             name: name.to_owned(),
             players,
+            min_players: players,
+            fill_wait_seconds: DEFAULT_FILL_WAIT_SECONDS,
             enabled: true,
             kits: Vec::new(),
         });
@@ -448,9 +491,21 @@ impl Orchestrator {
         Ok(format!("created game type {name} for {players} players"))
     }
 
-    pub(crate) fn set_players(&mut self, name: &str, players: u32) -> Result<String, String> {
+    /// Sets the maximum and the minimum; without a minimum the game type is exact. Queues follow
+    /// on the next formation.
+    pub(crate) fn set_players(
+        &mut self,
+        name: &str,
+        players: u32,
+        min_players: Option<u32>,
+    ) -> Result<String, String> {
         Self::check_players(name, players)?;
-        self.game_type_mut(name)?.players = players;
+        let min_players = min_players.unwrap_or(players);
+        Self::check_min_players(name, min_players, players)?;
+        let found = self.game_type_mut(name)?;
+        found.players = players;
+        found.min_players = min_players;
+        let text = format!("{name} now takes {} players", found.players_text());
         saved(self.store.save_game_types())?;
         let released = self
             .pending
@@ -458,7 +513,26 @@ impl Orchestrator {
             .flat_map(|(_, group)| group.players)
             .collect::<Vec<_>>();
         self.queues.push_front(name, &released);
-        Ok(format!("{name} now needs {players} players"))
+        Ok(text)
+    }
+
+    pub(crate) fn set_fill_wait(&mut self, name: &str, seconds: u32) -> Result<String, String> {
+        if seconds < MIN_FILL_WAIT_SECONDS {
+            return Err(format!(
+                "the wait must be at least {MIN_FILL_WAIT_SECONDS} second"
+            ));
+        }
+        let found = self.game_type_mut(name)?;
+        found.fill_wait_seconds = seconds;
+        let unused = if found.is_exact() {
+            " (unused while the player count is exact)"
+        } else {
+            ""
+        };
+        saved(self.store.save_game_types())?;
+        Ok(format!(
+            "{name} waits {seconds} s for more players once its minimum is queued{unused}"
+        ))
     }
 
     /// Disabling clears the queue; the cleared players get a notice.
@@ -543,14 +617,75 @@ impl Orchestrator {
             .ok_or_else(|| format!("unknown kit {game_type}/{kit}"))
     }
 
-    /// Pops the first N players of every full queue, in game type name order.
-    pub(crate) fn form_requests(&mut self) -> Vec<Formed<Uuid>> {
+    /// Applies the size rules of every queue at tick `now` (see `Queues::form`): the match
+    /// requests in game type name order, and the notices for started and cancelled fill waits.
+    pub(crate) fn form_requests(&mut self, now: u64) -> (Vec<Formed<Uuid>>, Vec<Notice>) {
         let store = &self.store;
-        self.queues.form(|name| {
-            store
-                .game_type(name)
-                .and_then(|found| usize::try_from(found.players).ok())
-        })
+        let steps = self
+            .queues
+            .form(now, |name| store.game_type(name).and_then(GameType::size));
+        let mut formed = Vec::new();
+        let mut told = Vec::new();
+        for step in steps {
+            let (game_type, text) = match step {
+                Step::Formed(request) => {
+                    formed.push(request);
+                    continue;
+                }
+                Step::WaitStarted(game_type) => {
+                    let Some(found) = self.store.game_type(&game_type) else {
+                        continue;
+                    };
+                    let text = format!(
+                        "{game_type} starts in {} s, {}/{} players",
+                        found.fill_wait_seconds,
+                        self.queues.queue(&game_type).count(),
+                        found.players
+                    );
+                    (game_type, text)
+                }
+                Step::WaitCancelled(game_type) => {
+                    let Some(found) = self.store.game_type(&game_type) else {
+                        continue;
+                    };
+                    let text = format!(
+                        "not enough players for {game_type} ({}/{}), the start was cancelled",
+                        self.queues.queue(&game_type).count(),
+                        found.min_players
+                    );
+                    (game_type, text)
+                }
+            };
+            told.extend(notices(self.queues.queue(&game_type).collect(), &text));
+        }
+        (formed, told)
+    }
+
+    /// The countdown of the last [`COUNTDOWN_SECONDS`] of every fill wait, for tick `now`. Call
+    /// once per tick so no second is told twice.
+    pub(crate) fn countdown(&self, now: u64) -> Vec<CountdownTitle> {
+        let mut told = Vec::new();
+        for (game_type, started) in self.queues.waits() {
+            let Some(found) = self.store.game_type(game_type) else {
+                continue;
+            };
+            let Some(left) = self.wait_ticks_left(found, now) else {
+                continue;
+            };
+            let seconds = left / TICKS_PER_SECOND;
+            if started == now
+                || !left.is_multiple_of(TICKS_PER_SECOND)
+                || !(1..=COUNTDOWN_SECONDS).contains(&seconds)
+            {
+                continue;
+            }
+            told.extend(self.queues.queue(game_type).map(|to| CountdownTitle {
+                to,
+                seconds,
+                game_type: game_type.to_owned(),
+            }));
+        }
+        told
     }
 
     /// Each player's chosen kit snapshot for a match request, in player order. When a player no
@@ -652,11 +787,16 @@ impl Orchestrator {
         if !found.enabled {
             return Err(JoinRefusal::Disabled(game_type.to_owned()).to_string());
         }
-        if usize::try_from(found.players).ok() != Some(players.len()) {
-            return Err(format!(
-                "{game_type} needs exactly {} players",
-                found.players
-            ));
+        let count = u32::try_from(players.len()).ok();
+        if !count.is_some_and(|count| (found.min_players..=found.players).contains(&count)) {
+            return Err(if found.is_exact() {
+                format!("{game_type} needs exactly {} players", found.players)
+            } else {
+                format!(
+                    "{game_type} needs {} to {} players",
+                    found.min_players, found.players
+                )
+            });
         }
         for (index, (player, name)) in players.iter().enumerate() {
             if players[..index]
@@ -696,10 +836,15 @@ impl Orchestrator {
             .game_types
             .iter()
             .map(|found| {
+                let wait = if found.is_exact() {
+                    String::new()
+                } else {
+                    format!(" (wait {} s)", found.fill_wait_seconds)
+                };
                 format!(
-                    "{}: {} players, {}, {} kits, {} queued",
+                    "{}: {} players{wait}, {}, {} kits, {} queued",
                     found.name,
-                    found.players,
+                    found.players_text(),
                     if found.enabled { "enabled" } else { "disabled" },
                     found.kits.len(),
                     self.queued(&found.name).count()
@@ -1040,7 +1185,7 @@ mod tests {
                 .contains("at least")
         );
         assert_eq!(
-            o.set_players("nope", 2).unwrap_err(),
+            o.set_players("nope", 2, None).unwrap_err(),
             "unknown game type nope"
         );
     }
@@ -1059,24 +1204,24 @@ mod tests {
     fn a_full_queue_forms_one_request_and_leaves_the_rest() {
         let mut o = orchestrator("form");
         queued(&mut o, &[ALICE, BOB, CAROL]);
-        let formed = o.form_requests();
+        let (formed, _) = o.form_requests(0);
         assert_eq!(formed.len(), 1);
         assert_eq!(formed[0].players, vec![ALICE, BOB]);
-        assert!(o.queue_status(CAROL)[0].contains("position 1"));
+        assert!(o.queue_status(CAROL, 0)[0].contains("position 1"));
     }
 
     #[test]
     fn a_player_whose_kit_vanished_is_dropped_and_the_rest_requeue() {
         let mut o = orchestrator("vanished");
         queued(&mut o, &[ALICE, BOB]);
-        let formed = o.form_requests().remove(0);
+        let formed = o.form_requests(0).0.remove(0);
         o.store.choices.remove(&(BOB, "skywars".to_owned()));
         let notices = o.prepare_request("skywars", &formed.players).unwrap_err();
         assert_eq!(
             notices.iter().map(|notice| notice.to).collect::<Vec<_>>(),
             [BOB]
         );
-        assert!(o.queue_status(ALICE)[0].contains("position 1"));
+        assert!(o.queue_status(ALICE, 0)[0].contains("position 1"));
     }
 
     #[test]
@@ -1094,7 +1239,7 @@ mod tests {
             [ALICE]
         );
         assert!(o.take_pending(id).is_none());
-        assert!(o.queue_status(ALICE)[0].contains("queued for skywars"));
+        assert!(o.queue_status(ALICE, 0)[0].contains("queued for skywars"));
     }
 
     #[test]
@@ -1172,7 +1317,7 @@ mod tests {
             o.admin_match("skywars", &named(&[ALICE, BOB])).is_ok(),
             "bypasses closed and the queue"
         );
-        assert!(o.queue_status(ALICE)[0].contains("not queued"));
+        assert!(o.queue_status(ALICE, 0)[0].contains("not queued"));
 
         o.set_enabled("skywars", false).unwrap();
         assert!(
@@ -1180,5 +1325,65 @@ mod tests {
                 .unwrap_err()
                 .contains("disabled")
         );
+
+        o.set_enabled("skywars", true).unwrap();
+        o.set_players("skywars", 3, Some(2)).unwrap();
+        o.choose_kit(CAROL, "skywars", "knight").unwrap();
+        assert!(o.admin_match("skywars", &named(&[ALICE, BOB])).is_ok());
+        assert!(
+            o.admin_match("skywars", &named(&[ALICE, BOB, CAROL]))
+                .is_ok()
+        );
+        assert_eq!(
+            o.admin_match("skywars", &named(&[ALICE])).unwrap_err(),
+            "skywars needs 2 to 3 players"
+        );
+    }
+
+    #[test]
+    fn min_and_max_are_validated() {
+        let mut o = orchestrator("minmax");
+        assert!(o.set_players("skywars", 4, Some(5)).is_err());
+        assert!(o.set_players("skywars", 4, Some(1)).is_err());
+        assert!(o.set_fill_wait("skywars", 0).is_err());
+        o.set_players("skywars", 4, Some(2)).unwrap();
+        o.set_players("skywars", 3, None).unwrap();
+        assert!(o.store.game_types[0].is_exact(), "no minimum means exact");
+    }
+
+    #[test]
+    fn a_fill_wait_tells_the_queue_when_it_starts_counts_down_and_is_cancelled() {
+        let mut o = orchestrator("wait");
+        o.set_players("skywars", 3, Some(2)).unwrap();
+        let wait_ticks = o.store.game_types[0].wait_ticks();
+        queued(&mut o, &[ALICE, BOB]);
+        let (formed, started) = o.form_requests(0);
+        assert_eq!(formed, vec![]);
+        assert_eq!(started.len(), 2);
+        assert!(
+            started[0].text.contains("2/3 players"),
+            "{}",
+            started[0].text
+        );
+        assert_eq!(
+            o.countdown(0),
+            vec![],
+            "the start message covers the first second"
+        );
+
+        let last_second = wait_ticks - TICKS_PER_SECOND;
+        assert_eq!(o.countdown(last_second - 1), vec![]);
+        assert_eq!(o.countdown(last_second).len(), 2);
+        let before_countdown = wait_ticks - (COUNTDOWN_SECONDS + 1) * TICKS_PER_SECOND;
+        assert_eq!(o.countdown(before_countdown), vec![]);
+        assert!(o.queue_status(ALICE, last_second)[0].contains("starts in 1 s"));
+
+        o.leave(BOB);
+        let (_, cancelled) = o.form_requests(last_second);
+        assert_eq!(
+            cancelled.iter().map(|notice| notice.to).collect::<Vec<_>>(),
+            [ALICE]
+        );
+        assert_eq!(o.countdown(last_second), vec![]);
     }
 }

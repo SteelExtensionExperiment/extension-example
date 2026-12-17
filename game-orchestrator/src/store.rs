@@ -12,15 +12,22 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
 use steel_extension_api::{inventory_snapshot::InventorySnapshot, players::Uuid};
 
 use crate::{
+    access::TICKS_PER_SECOND,
     kits::Kit,
+    queues::Size,
     signs::{Catalog, Sign, SignKind, SignPos, Signs},
 };
 
 /// Smallest player count of a game type.
 pub(crate) const MIN_PLAYERS: u32 = 2;
+/// Fill wait of a game type whose file entry names none.
+pub(crate) const DEFAULT_FILL_WAIT_SECONDS: u32 = 20;
+/// Shortest fill wait.
+pub(crate) const MIN_FILL_WAIT_SECONDS: u32 = 1;
 
 const GAME_TYPES_FILE: &str = "gametypes.toml";
 const SIGNS_FILE: &str = "signs.toml";
@@ -55,10 +62,43 @@ impl fmt::Display for StoreError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GameType {
     pub name: String,
-    /// Players per match (N).
+    /// Most players per match; the exact count when `min_players` equals it.
     pub players: u32,
+    /// Fewest players per match, `MIN_PLAYERS..=players`.
+    pub min_players: u32,
+    /// Seconds a queue at `min_players` waits for more players. Unused in exact mode.
+    pub fill_wait_seconds: u32,
     pub enabled: bool,
     pub kits: Vec<Kit>,
+}
+
+impl GameType {
+    /// Exact mode: every match has `players` players and there is no fill wait.
+    pub(crate) fn is_exact(&self) -> bool {
+        self.min_players == self.players
+    }
+
+    pub(crate) fn wait_ticks(&self) -> u64 {
+        u64::from(self.fill_wait_seconds) * TICKS_PER_SECOND
+    }
+
+    /// `None` only when a count does not fit `usize`.
+    pub(crate) fn size(&self) -> Option<Size> {
+        Some(Size {
+            min: usize::try_from(self.min_players).ok()?,
+            max: usize::try_from(self.players).ok()?,
+            wait_ticks: self.wait_ticks(),
+        })
+    }
+
+    /// `24`, or `4-24` when the game type has a minimum below its maximum.
+    pub(crate) fn players_text(&self) -> String {
+        if self.is_exact() {
+            self.players.to_string()
+        } else {
+            format!("{}-{}", self.min_players, self.players)
+        }
+    }
 }
 
 /// The kit each player chose per game type.
@@ -89,6 +129,12 @@ struct GameTypesFile {
 struct GameTypeEntry {
     name: String,
     players: u32,
+    /// Absent: exact mode, the same as `players`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_players: Option<u32>,
+    /// Absent: [`DEFAULT_FILL_WAIT_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fill_wait_seconds: Option<u32>,
     enabled: bool,
     #[serde(default)]
     kits: Vec<KitEntry>,
@@ -196,6 +242,22 @@ fn game_types_from(file: GameTypesFile) -> Result<Vec<GameType>, StoreError> {
             );
             return Err(StoreError::new(GAME_TYPES_FILE, cause));
         }
+        let min_players = entry.min_players.unwrap_or(entry.players);
+        if !(MIN_PLAYERS..=entry.players).contains(&min_players) {
+            let cause = format!(
+                "game type {} needs min_players between {MIN_PLAYERS} and {}",
+                entry.name, entry.players
+            );
+            return Err(StoreError::new(GAME_TYPES_FILE, cause));
+        }
+        let fill_wait_seconds = entry.fill_wait_seconds.unwrap_or(DEFAULT_FILL_WAIT_SECONDS);
+        if fill_wait_seconds < MIN_FILL_WAIT_SECONDS {
+            let cause = format!(
+                "game type {} needs fill_wait_seconds of at least {MIN_FILL_WAIT_SECONDS}",
+                entry.name
+            );
+            return Err(StoreError::new(GAME_TYPES_FILE, cause));
+        }
         let mut kit_names = BTreeSet::new();
         let mut kits = Vec::new();
         for kit in entry.kits {
@@ -219,6 +281,8 @@ fn game_types_from(file: GameTypesFile) -> Result<Vec<GameType>, StoreError> {
         game_types.push(GameType {
             name: entry.name,
             players: entry.players,
+            min_players,
+            fill_wait_seconds,
             enabled: entry.enabled,
             kits,
         });
@@ -311,6 +375,10 @@ impl Store {
             .map(|game_type| GameTypeEntry {
                 name: game_type.name.clone(),
                 players: game_type.players,
+                min_players: (game_type.min_players != game_type.players)
+                    .then_some(game_type.min_players),
+                fill_wait_seconds: (game_type.fill_wait_seconds != DEFAULT_FILL_WAIT_SECONDS)
+                    .then_some(game_type.fill_wait_seconds),
                 enabled: game_type.enabled,
                 kits: game_type
                     .kits
@@ -397,6 +465,8 @@ mod tests {
         store.game_types.push(GameType {
             name: "skywars".into(),
             players: 2,
+            min_players: 2,
+            fill_wait_seconds: DEFAULT_FILL_WAIT_SECONDS,
             enabled: false,
             kits: vec![Kit {
                 name: "knight".into(),
@@ -405,6 +475,14 @@ mod tests {
                     data: [0, 15, 255, 16].into_iter().collect(),
                 },
             }],
+        });
+        store.game_types.push(GameType {
+            name: "hungergames".into(),
+            players: 24,
+            min_players: 4,
+            fill_wait_seconds: 30,
+            enabled: true,
+            kits: Vec::new(),
         });
         let pos = SignPos {
             world: "lobby:main".into(),
@@ -452,6 +530,16 @@ mod tests {
                 GAME_TYPES_FILE,
                 "[[game_types]]\nname='a'\nplayers=1\nenabled=true",
                 "at least 2",
+            ),
+            (
+                GAME_TYPES_FILE,
+                "[[game_types]]\nname='a'\nplayers=4\nmin_players=5\nenabled=true",
+                "min_players between 2 and 4",
+            ),
+            (
+                GAME_TYPES_FILE,
+                "[[game_types]]\nname='a'\nplayers=4\nmin_players=2\nfill_wait_seconds=0\nenabled=true",
+                "fill_wait_seconds of at least 1",
             ),
             (
                 GAME_TYPES_FILE,

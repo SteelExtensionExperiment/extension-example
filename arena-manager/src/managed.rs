@@ -34,7 +34,10 @@ impl ManagedMatches for ManagedService {
                 let mut runtime = manager.runtime();
                 let store = manager.store();
                 runtime.start_match(
-                    &LiveHost { server: &server },
+                    &LiveHost {
+                        server: &server,
+                        lifecycle: manager.lifecycle,
+                    },
                     &Context {
                         store: &store,
                         config: &manager.config,

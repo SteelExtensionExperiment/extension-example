@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 use arena_manager_api::{MatchFailed, MatchFinished};
 use game_orchestrator_api::{DynGames, GAMES};
+
 use steel_extension_api::{
     ExtensionContext, Hooks,
     events::{EventPriority, Hand, InteractAction, SignChangeEvent},
@@ -38,6 +39,7 @@ const SIGN_KEY_SUFFIX: &str = "_sign";
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
     hooks.enable_scheduler();
     hooks.on_commands(commands::register)?;
+    hooks.on_server_tick(arena::tick);
     hooks.on_join(EventPriority::Monitor, |event| {
         if let Err(error) =
             host::with(|orchestrator| orchestrator.joined_server(event.player().uuid()))
@@ -50,7 +52,10 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         match host::with(|orchestrator| orchestrator.quit(player)) {
             Ok(notices) => {
                 host::deliver(&event.server(), notices);
-                arena::pump(&event.server());
+                arena::pump(
+                    &event.server(),
+                    steel_extension_api::scheduler::current_tick(),
+                );
             }
             Err(error) => log::error(error),
         }
@@ -88,7 +93,7 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
             Ok((text, notices)) => {
                 host::deliver(&server, notices);
                 host::tell(&server, player, &format!("&a{text}"));
-                arena::pump(&server);
+                arena::pump(&server, steel_extension_api::scheduler::current_tick());
             }
             Err(text) => host::tell(&server, player, &format!("&c{text}")),
         }

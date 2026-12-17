@@ -9,7 +9,9 @@ import sys
 import tempfile
 import zipfile
 
-EXTENSIONS = ("world-cloner", "arena-manager", "game-orchestrator", "stats-visualizer", "bedwars")
+EXTENSIONS = (
+    "minigame", "world-cloner", "arena-manager", "game-orchestrator", "stats-visualizer", "bedwars",
+)
 UPDATE_FILES = {
     "INSTALL.md", "CREDITS.md", "config/worlds.toml", "extensions/arena-manager/arenas.toml",
     "extensions/bedwars/config.toml", "extensions/game-orchestrator/signs.toml",

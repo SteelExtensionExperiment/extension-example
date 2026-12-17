@@ -1,0 +1,11 @@
+[package]
+name = "hungergames"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libhunger_games.so"
+linux-aarch64 = "libhunger_games.so"
+macos-x86_64 = "libhunger_games.dylib"
+macos-aarch64 = "libhunger_games.dylib"
+windows-x86_64 = "hunger_games.dll"
+windows-aarch64 = "hunger_games.dll"

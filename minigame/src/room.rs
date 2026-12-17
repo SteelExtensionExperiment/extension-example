@@ -1,11 +1,13 @@
 mod member;
 
-use std::collections::HashSet;
+use std::task::Poll;
 
+use crate::lifecycle::{advance_transfer, operation_status, retire_domain};
 use member::Human;
+use minigame_api::lifecycle::{Destination, Transfer, TransferProgress, domain_of};
 use minigame_api::{Member, Room, RoomDefinition, RoomPhase, RoomUpdate, WorldDefinition};
 use steel_extension_api::{
-    ApiResult, Operation, OperationState, PlayerId, PlayerInfo, Position, Server,
+    ApiResult, Operation, PlayerId, PlayerInfo, Position, Server,
     stabby::{self, slice::Slice, str::Str, string::String as ApiString, vec::Vec as ApiVec},
 };
 
@@ -17,8 +19,13 @@ enum State {
     PreparingArena(Operation),
     Arena,
     Returning(Option<Operation>),
-    Retiring(Operation),
+    Retiring(Option<Operation>),
     Closed,
+}
+
+struct Bot {
+    player: PlayerId,
+    arena_transfer: Transfer,
 }
 
 pub(super) struct GameRoom {
@@ -29,8 +36,7 @@ pub(super) struct GameRoom {
     state: State,
     domain_created: bool,
     members: Vec<Human>,
-    bots: Vec<PlayerId>,
-    arena_transfers: HashSet<PlayerId>,
+    bots: Vec<Bot>,
 }
 
 impl GameRoom {
@@ -44,7 +50,6 @@ impl GameRoom {
             domain_created: false,
             members: Vec::new(),
             bots: Vec::new(),
-            arena_transfers: HashSet::new(),
         }
     }
 
@@ -66,7 +71,7 @@ impl GameRoom {
             .iter()
             .find(|info| info.id == player)
             .ok_or_else(|| ApiString::from("Player is changing worlds; try again once loaded"))?;
-        let home = domain(current.world.as_str());
+        let home = domain_of(current.world.as_str());
         if server.domain_is_temporary(home.into()) {
             return Err("Leave your current temporary game before joining this room".into());
         }
@@ -129,24 +134,24 @@ impl GameRoom {
     fn advance(&mut self, server: &Server<'_>) -> Result<(), ApiString> {
         match self.state {
             State::PreparingLobby(operation) => {
-                if let Some(result) = Self::poll(server, operation)? {
+                if let Poll::Ready(result) = operation_status(server, operation)? {
                     self.finish_creation(result)?;
                     self.state = State::Lobby;
                     self.domain_created = true;
                 }
             }
             State::PreparingArena(operation) => {
-                if let Some(result) = Self::poll(server, operation)? {
+                if let Poll::Ready(result) = operation_status(server, operation)? {
                     self.finish_creation(result)?;
                     self.state = State::Arena;
                 }
             }
             State::Returning(creation) => {
-                while let Some(&bot) = self.bots.last() {
-                    self.remove_bot(server, bot)?;
+                while let Some(bot) = self.bots.last() {
+                    self.remove_bot(server, bot.player)?;
                 }
                 if let Some(operation) = creation {
-                    if let Some(result) = Self::poll(server, operation)? {
+                    if let Poll::Ready(result) = operation_status(server, operation)? {
                         self.state = State::Returning(None);
                         result?;
                         self.domain_created = true;
@@ -155,20 +160,18 @@ impl GameRoom {
                 }
                 if self.members.is_empty() {
                     self.state = if self.domain_created {
-                        State::Retiring(
-                            server
-                                .destroy_temporary_domain(self.domain.as_str().into())
-                                .match_owned(Ok, Err)?,
-                        )
+                        let mut pending = None;
+                        retire_domain(server, &self.domain, &mut pending)?;
+                        State::Retiring(pending)
                     } else {
                         State::Closed
                     };
                 }
             }
-            State::Retiring(operation) => {
-                if let Some(result) = Self::poll(server, operation)? {
-                    self.state = State::Returning(None);
-                    result?;
+            State::Retiring(mut pending) => {
+                let result = retire_domain(server, &self.domain, &mut pending);
+                self.state = State::Retiring(pending);
+                if result? {
                     self.state = State::Closed;
                 }
             }
@@ -191,20 +194,6 @@ impl GameRoom {
         self.state = State::Returning(creation);
     }
 
-    /// Keep a completed failure distinct from a failed status lookup. The host
-    /// consumes completed operations, so their handles must be cleared even on error.
-    fn poll(
-        server: &Server<'_>,
-        operation: Operation,
-    ) -> Result<Option<Result<(), ApiString>>, ApiString> {
-        let status = server.operation_status(operation).match_owned(Ok, Err)?;
-        Ok(match status.state {
-            OperationState::Pending => None,
-            OperationState::Ready => Some(Ok(())),
-            OperationState::Failed => Some(Err(status.value)),
-        })
-    }
-
     fn move_to_arena(
         &mut self,
         server: &Server<'_>,
@@ -214,27 +203,31 @@ impl GameRoom {
             return Err("The arena is not ready for transfers".into());
         }
         let id = player.id;
-        if !self.bots.contains(&id)
-            && !self
-                .members
-                .iter()
-                .any(|member| member.player == id && !member.leaving)
-        {
+        let transfer = self
+            .members
+            .iter_mut()
+            .find(|member| member.player == id && !member.leaving)
+            .map(|member| &mut member.arena_transfer)
+            .or_else(|| {
+                self.bots
+                    .iter_mut()
+                    .find(|bot| bot.player == id)
+                    .map(|bot| &mut bot.arena_transfer)
+            });
+        let Some(transfer) = transfer else {
             return Err("Player is not in this room".into());
-        }
+        };
         if !server.player_ready(id) {
             return Ok(false);
         }
-        if player.world.as_str() == self.arena {
-            return Ok(true);
-        }
-        if !self.arena_transfers.contains(&id) {
-            server
-                .select_world(id, self.arena.as_str().into())
-                .match_owned(Ok, Err)?;
-            self.arena_transfers.insert(id);
-        }
-        Ok(false)
+        let progress = advance_transfer(
+            server,
+            id,
+            transfer,
+            Destination::World(self.arena.as_str().into()),
+            Some(player.world.as_str()),
+        )?;
+        Ok(progress == TransferProgress::Arrived)
     }
 
     fn add_bot(
@@ -253,7 +246,10 @@ impl GameRoom {
         let bot = server
             .spawn_bot(self.lobby.as_str().into(), name, position)
             .match_owned(Ok, Err)?;
-        self.bots.push(bot);
+        self.bots.push(Bot {
+            player: bot,
+            arena_transfer: Transfer::default(),
+        });
         Ok(bot)
     }
 
@@ -261,13 +257,12 @@ impl GameRoom {
         let index = self
             .bots
             .iter()
-            .position(|&bot| bot == player)
+            .position(|bot| bot.player == player)
             .ok_or_else(|| ApiString::from("Bot is not in this room"))?;
         if server.is_connected(player) {
             server.despawn_bot(player).match_owned(Ok, Err)?;
         }
         self.bots.remove(index);
-        self.arena_transfers.remove(&player);
         Ok(())
     }
 }
@@ -307,7 +302,7 @@ impl Room for GameRoom {
     }
 
     fn bots(&self) -> ApiVec<PlayerId> {
-        self.bots.iter().copied().collect()
+        self.bots.iter().map(|bot| bot.player).collect()
     }
 
     fn join(&mut self, server: &Server<'_>, player: PlayerId) -> ApiResult<()> {
@@ -330,7 +325,7 @@ impl Room for GameRoom {
     ) -> ApiResult<RoomUpdate> {
         let result: Result<RoomUpdate, ApiString> = (|| {
             let arrivals = self.update_members(server, players.as_slice())?;
-            self.bots.retain(|&bot| server.is_connected(bot));
+            self.bots.retain(|bot| server.is_connected(bot.player));
             if !matches!(self.state, State::Idle)
                 && self.members.iter().all(|member| member.leaving)
             {
@@ -379,8 +374,4 @@ impl Room for GameRoom {
         };
         self.return_players(creation);
     }
-}
-
-fn domain(world: &str) -> &str {
-    world.split_once(':').map_or(world, |(domain, _)| domain)
 }

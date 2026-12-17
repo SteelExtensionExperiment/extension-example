@@ -1,10 +1,12 @@
+use arena_manager_api::Outcome;
+
+use steel_extension_api::TemplateState;
+
 use super::*;
 use crate::{
     host::{OperationStatus, fake::FakeHost},
     store::{Lobby, LobbyGameMode},
 };
-use arena_manager_api::Outcome;
-use steel_extension_api::TemplateState;
 
 type TestRuntime = Runtime<u8, u32>;
 
@@ -17,7 +19,7 @@ const FIRST_WORLD: &str = "arena0:map";
 fn store() -> ArenaStore {
     let mut store = ArenaStore::default();
     store.create_arena(GAME, ARENA).unwrap();
-    store.set_template(GAME, TEMPLATE).unwrap();
+    store.set_template(GAME, TEMPLATE, None).unwrap();
     for slot in 1..=2 {
         let spawn = crate::store::Spawn {
             slot,
@@ -156,10 +158,9 @@ fn full_match_returns_players_and_reports_one_result() {
 
     let emissions = runtime.tick(&host, &ctx(&store, &config), vec![Incoming::Death(1)]);
     assert!(emissions.is_empty());
-    assert!(
-        host.calls()
-            .contains(&"send_action_bar(2,Returning to the lobby in 1)".to_owned())
-    );
+    assert!(host.calls().contains(&format!(
+        "send_title(2,{WIN_TITLE},Returning to the lobby in 1)"
+    )));
     runtime.tick(&host, &ctx(&store, &config), vec![Incoming::Respawn(1)]);
     assert!(
         host.calls()
@@ -405,4 +406,40 @@ fn managed_match_keeps_its_roster_until_the_controller_settles_it() {
             .contains(&format!("select_world(1,{LOBBY_WORLD})"))
     );
     assert_eq!(runtime.infos().len(), 1);
+}
+
+#[test]
+fn start_countdown_freezes_the_players_and_titles_them() {
+    let (mut store, config, host) = (store(), config(1), host());
+    store.set_start_countdown(GAME, 1).unwrap();
+    let mut third = store.arena(GAME, ARENA).unwrap().spawns[0].clone();
+    third.slot = 3;
+    store.set_spawn(GAME, ARENA, third).unwrap();
+    let mut runtime = TestRuntime::default();
+    runtime
+        .start_match(&host, &ctx(&store, &config), &request(&host, &[1, 2, 3]))
+        .unwrap();
+    host.finish(1, OperationStatus::Ready);
+    runtime.tick(&host, &ctx(&store, &config), vec![]);
+    ready_all(&host);
+    runtime.tick(&host, &ctx(&store, &config), vec![]);
+    assert_eq!(runtime.frozen_players(), [1, 2, 3]);
+    assert_eq!(runtime.infos()[0].state, MatchState::Starting);
+    for player in 1..=3 {
+        assert!(host.calls().contains(&format!(
+            r#"send_title({player},{{"text":"1","color":"yellow","bold":true}},{START_TITLE_SUBTITLE})"#
+        )));
+    }
+
+    let emissions = runtime.tick(&host, &ctx(&store, &config), vec![Incoming::Quit(1)]);
+    assert!(
+        emissions.is_empty(),
+        "a quit during the countdown does not cancel"
+    );
+    assert_eq!(runtime.frozen_players(), [2, 3]);
+    for _ in 0..TICKS_PER_SECOND {
+        runtime.tick(&host, &ctx(&store, &config), vec![]);
+    }
+    assert_eq!(runtime.frozen_players(), [] as [u8; 0]);
+    assert_eq!(runtime.infos()[0].state, MatchState::Running);
 }

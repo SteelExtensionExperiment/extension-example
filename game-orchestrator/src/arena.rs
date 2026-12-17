@@ -2,10 +2,11 @@
 //! the handling of rejections. Runs on the tick thread; nothing here waits.
 
 use arena_manager_api::{MatchesDyn as _, PlayerEntry, StartRequest};
+
 use steel_extension_api::{Server, log, players::Uuid, scheduler};
 
 use crate::{
-    host::{self, deliver, tell},
+    host::{self, deliver, show_countdown, tell},
     orchestrator::Pending,
 };
 
@@ -13,17 +14,41 @@ use crate::{
 /// typed cause, so the retry decision depends on this wording.
 const CAPACITY_REJECTION: &str = "no capacity";
 
-/// Forms matches from every full queue and submits them in game type order.
-pub(crate) fn pump(server: &Server<'_>) {
-    if let Err(error) = host::with(|o| {
-        for formed in o.form_requests() {
-            o.hold(&formed.game_type, formed.players);
-        }
-    }) {
-        log::error(error);
-        return;
+/// Server tick: applies the queue size rules and counts fill waits down.
+pub(crate) fn tick(server: &Server<'_>, tick: u64) {
+    if hold_formed(server, tick) {
+        retry_pending(server);
     }
+    match host::with(|orchestrator| orchestrator.countdown(tick)) {
+        Ok(titles) => show_countdown(server, titles),
+        Err(error) => log::error(error),
+    }
+}
+
+/// Applies the queue size rules and tries to admit queued rosters.
+pub(crate) fn pump(server: &Server<'_>, now: u64) {
+    hold_formed(server, now);
     retry_pending(server);
+}
+
+fn hold_formed(server: &Server<'_>, now: u64) -> bool {
+    match host::with(|orchestrator| {
+        let (formed, notices) = orchestrator.form_requests(now);
+        let has_new_groups = !formed.is_empty();
+        for group in formed {
+            orchestrator.hold(&group.game_type, group.players);
+        }
+        (has_new_groups, notices)
+    }) {
+        Ok((has_new_groups, notices)) => {
+            deliver(server, notices);
+            has_new_groups
+        }
+        Err(error) => {
+            log::error(error);
+            false
+        }
+    }
 }
 
 /// Where a request ended up, decided after the state lock is released.

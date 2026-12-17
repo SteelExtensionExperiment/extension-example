@@ -44,7 +44,7 @@ without persistence is host work, specified in `specs/006-text-holograms/`.
 
 ## R2. The orchestrator contract
 
-**Finding.** `game-orchestrator/` contains only a README: no spec, no API crate. Nothing can be
+**Finding.** `../../../../extensions/game-orchestrator` contains only a README: no spec, no API crate. Nothing can be
 verified against code.
 
 **Decision.** Record the minimum needed in
@@ -54,7 +54,7 @@ types; it uses the sibling path `../game-orchestrator-api` once that crate exist
 
 ## R3. Test strategy (open point O1)
 
-**Finding.** Same situation as the world cloner (`world-cloner/specs/001-world-cloner/research.md` R2):
+**Finding.** Same situation as the world cloner (`../../../../extensions/world-cloner` R2):
 the native-test helper `steel-extension-api/tests/common/mod.rs` is not importable from outside
 `steel-extension-api`, and it resolves libraries at `../extension-example/<crate>/target/debug/`, where
 this extension now sits.

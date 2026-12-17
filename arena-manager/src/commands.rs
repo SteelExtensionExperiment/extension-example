@@ -1,16 +1,19 @@
 //! The `/arena` command tree. Handlers read the sender, then call plain functions that map
 //! to store calls and build the reply, so they run without a host.
-use crate::{
-    host::{Host as _, LiveHost},
-    state::{ARENAS_FILE, ArenaManager},
-    store::{ArenaStore, Lobby, LobbyGameMode, Spawn},
-};
-use arena_manager_api::{MatchInfo, MatchState};
 use std::{fmt::Write as _, path::Path};
+
+use arena_manager_api::{MatchInfo, MatchState};
+
 use steel_extension_api::{
     Commands,
     command::{Arg, CommandBuilder, Invocation, Node, argument, literal},
     events::Location,
+};
+
+use crate::{
+    host::{Host as _, LiveHost},
+    state::{ARENAS_FILE, ArenaManager},
+    store::{ArenaStore, Lobby, LobbyGameMode, Spawn},
 };
 
 const PERMISSION_CREATE: &str = "arena.create";
@@ -20,6 +23,7 @@ const PERMISSION_TEMPLATE: &str = "arena.template";
 const PERMISSION_LIST: &str = "arena.list";
 const PERMISSION_LOBBY: &str = "arena.lobby";
 const PERMISSION_MATCHES: &str = "arena.matches";
+const PERMISSION_COUNTDOWN: &str = "arena.countdown";
 
 const PLAYER_ONLY: &str = "this command needs a player";
 
@@ -74,9 +78,41 @@ fn remove_spawn(
     Ok(format!("removed spawn {slot} of {game_type}/{arena}"))
 }
 
-fn set_template(store: &mut ArenaStore, game_type: &str, template: &str) -> Result<String, String> {
-    store.set_template(game_type, template)?;
-    Ok(format!("{game_type} now clones template {template}"))
+fn set_template(
+    store: &mut ArenaStore,
+    game_type: &str,
+    template: &str,
+    arena: Option<&str>,
+) -> Result<String, String> {
+    store.set_template(game_type, template, arena)?;
+    Ok(match arena {
+        Some(arena) => format!("{game_type}/{arena} now clones template {template}"),
+        None => format!("{game_type} now clones template {template}"),
+    })
+}
+
+fn set_start_countdown(
+    store: &mut ArenaStore,
+    game_type: &str,
+    seconds: u32,
+) -> Result<String, String> {
+    store.set_start_countdown(game_type, seconds)?;
+    Ok(format!(
+        "{game_type} matches start after a {seconds} s countdown from the next match"
+    ))
+}
+
+fn set_fresh_world(
+    store: &mut ArenaStore,
+    game_type: &str,
+    fresh_world: bool,
+) -> Result<String, String> {
+    store.set_fresh_world(game_type, fresh_world)?;
+    Ok(if fresh_world {
+        format!("every {game_type} match gets a newly cloned world")
+    } else {
+        format!("{game_type} matches may share worlds")
+    })
 }
 
 fn set_lobby(store: &mut ArenaStore, lobby: Lobby) -> String {
@@ -108,19 +144,30 @@ fn list(store: &ArenaStore) -> String {
     let mut text = String::new();
     for game_type in &store.game_types {
         let template = game_type.template.as_deref().unwrap_or("none");
-        let _ = writeln!(text, "{} (template: {template})", game_type.name);
+        let _ = write!(text, "{} (template: {template}", game_type.name);
+        if game_type.start_countdown_seconds > 0 {
+            let _ = write!(text, ", countdown {} s", game_type.start_countdown_seconds);
+        }
+        if game_type.fresh_world {
+            text.push_str(", fresh world");
+        }
+        text.push_str(")\n");
         for arena in &game_type.arenas {
             let state = if arena.is_complete() {
                 "complete"
             } else {
                 "incomplete"
             };
-            let _ = writeln!(
+            let _ = write!(
                 text,
                 "  {}: slots {}, {state}",
                 arena.name,
                 arena.slot_count()
             );
+            if let Some(template) = &arena.template {
+                let _ = write!(text, ", template {template}");
+            }
+            text.push('\n');
         }
     }
     text.truncate(text.trim_end().len());
@@ -250,6 +297,25 @@ fn lobby_set(ctx: &Invocation<'_, '_>, game_mode: LobbyGameMode) -> Result<i32, 
     mutate(ctx, |store| Ok(set_lobby(store, lobby)))
 }
 
+/// Sets the template of a game type, or of one of its arenas, after checking the name against
+/// the world-cloner templates.
+fn template_set(ctx: &Invocation<'_, '_>, arena: Option<&str>) -> Result<i32, String> {
+    let game_type = ctx.string("gametype")?;
+    let template = ctx.string("template")?;
+    let server = ctx.server();
+    let host = LiveHost {
+        server: &server,
+        lifecycle: ArenaManager::get()?.lifecycle,
+    };
+    let known = host.templates()?;
+    if !known.iter().any(|info| info.name == template) {
+        return Err(format!("unknown template {template}"));
+    }
+    mutate(ctx, |store| {
+        set_template(store, &game_type, &template, arena)
+    })
+}
+
 fn game_type_arg() -> Node {
     argument("gametype", Arg::word())
 }
@@ -311,20 +377,39 @@ pub fn register(commands: &mut Commands<'_>) -> Result<(), String> {
                     read(ctx, |store| list_spawns(store, &game_type, &arena))
                 }))),
         );
-    let template = literal("template")
-        .permission(PERMISSION_TEMPLATE)
-        .then(
-            game_type_arg().then(argument("template", Arg::word()).executes(|ctx| {
-                let game_type = ctx.string("gametype")?;
-                let template = ctx.string("template")?;
-                let server = ctx.server();
-                let known = LiveHost { server: &server }.templates()?;
-                if !known.iter().any(|info| info.name == template) {
-                    return Err(format!("unknown template {template}"));
-                }
-                mutate(ctx, |store| set_template(store, &game_type, &template))
-            })),
-        );
+    let template = literal("template").permission(PERMISSION_TEMPLATE).then(
+        game_type_arg().then(
+            argument("template", Arg::word())
+                .executes(|ctx| template_set(ctx, None))
+                .then(arena_arg().executes(|ctx| {
+                    let arena = ctx.string("arena")?;
+                    template_set(ctx, Some(&arena))
+                })),
+        ),
+    );
+    let countdown =
+        literal("countdown")
+            .permission(PERMISSION_COUNTDOWN)
+            .then(
+                game_type_arg().then(argument("seconds", Arg::integer(0, i32::MAX)).executes(
+                    |ctx| {
+                        let game_type = ctx.string("gametype")?;
+                        let seconds = u32::try_from(ctx.integer("seconds")?)
+                            .map_err(|_| "seconds must be 0 or higher".to_owned())?;
+                        mutate(ctx, |store| set_start_countdown(store, &game_type, seconds))
+                    },
+                )),
+            );
+    let fresh_world =
+        literal("freshworld")
+            .permission(PERMISSION_TEMPLATE)
+            .then(
+                game_type_arg().then(argument("enabled", Arg::boolean()).executes(|ctx| {
+                    let game_type = ctx.string("gametype")?;
+                    let enabled = ctx.boolean("enabled")?;
+                    mutate(ctx, |store| set_fresh_world(store, &game_type, enabled))
+                })),
+            );
     let matches = literal("matches")
         .permission(PERMISSION_MATCHES)
         .executes(|ctx| {
@@ -342,6 +427,8 @@ pub fn register(commands: &mut Commands<'_>) -> Result<(), String> {
             .then(remove)
             .then(spawn)
             .then(template)
+            .then(countdown)
+            .then(fresh_world)
             .then(list)
             .then(matches)
             .then(literal("lobby").then(lobby_set_node)),
@@ -350,8 +437,9 @@ pub fn register(commands: &mut Commands<'_>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::fs;
+
+    use super::*;
 
     fn path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir()
@@ -455,8 +543,23 @@ mod tests {
             list(&store),
             "skywars (template: none)\n  north: slots 0, incomplete"
         );
-        set_template(&mut store, "skywars", "skywars_a")?;
+        set_template(&mut store, "skywars", "skywars_a", None)?;
         assert!(list(&store).starts_with("skywars (template: skywars_a)"));
+        assert_eq!(
+            set_template(&mut store, "skywars", "north_map", Some("north"))?,
+            "skywars/north now clones template north_map"
+        );
+        set_start_countdown(&mut store, "skywars", 20)?;
+        set_fresh_world(&mut store, "skywars", true)?;
+        assert_eq!(
+            list(&store),
+            "skywars (template: skywars_a, countdown 20 s, fresh world)\n  \
+             north: slots 0, incomplete, template north_map"
+        );
+        assert_eq!(
+            set_start_countdown(&mut store, "spleef", 5),
+            Err("unknown game type spleef".into())
+        );
         assert_eq!(
             list_spawns(&store, "skywars", "north")?,
             "skywars/north has no spawns"
@@ -467,7 +570,7 @@ mod tests {
             "skywars/north spawns:\n  1: 1.50 64.00 -2.00 yaw 90.0 pitch 10.0"
         );
         assert_eq!(
-            set_template(&mut store, "spleef", "pit"),
+            set_template(&mut store, "spleef", "pit", None),
             Err("unknown game type spleef".into())
         );
         Ok(())

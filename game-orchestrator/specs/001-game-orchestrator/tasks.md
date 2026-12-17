@@ -13,14 +13,14 @@ description: "Task list for the Game Orchestrator extension (queues, kits, signs
 - **[P]**: can run in parallel (different files, no dependency on an incomplete task)
 - **[Story]**: US1-US6 from spec.md
 - **(deferred)**: waits for O2 (connection and contracts with arena-manager and stats-visualizer). Do not start, stub or guess it.
-- Paths relative to `extension-example/`: `game-orchestrator/` is the extension crate (holding this spec) and `game-orchestrator-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
+- Paths relative to `extension-example/`: `../../../../extensions/game-orchestrator` is the extension crate (holding this spec) and `game-orchestrator-api/` its sibling contract crate, at `SteelExtensionMC/extension-example/`.
 
 ---
 
 ## Phase 1: Setup
 
 - [x] T001 [P] Create `game-orchestrator-api/` with `Cargo.toml` (own `[workspace]`, path dependency `../../steel-extension-api`, lint table from `../worldedit-api/Cargo.toml`) and an empty `src/lib.rs`
-- [x] T002 [P] Create `game-orchestrator/` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../game-orchestrator-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "game-orchestrator"`. Dependencies on arena-manager are added with O2.
+- [x] T002 [P] Create `../../../../extensions/game-orchestrator` with `Cargo.toml` (`cdylib` and `rlib`; dependencies `../game-orchestrator-api`, `serde`, `toml`), `extension.toml`, `clippy.toml`, and `src/lib.rs` with `export_extension!` in the long form, `name: "game-orchestrator"`. Dependencies on arena-manager are added with O2.
 
 ## Phase 2: Pure rules (P1)
 
@@ -48,6 +48,8 @@ description: "Task list for the Game Orchestrator extension (queues, kits, signs
 - [x] T013 [US1][US4] `src/arena.rs`: build a request with a kit per player, call arena-manager, handle synchronous rejection (capacity retry through `scheduler::run_repeating` every `retry_interval_ticks`, other causes re-queue at the front), `/orchestrator match`. Tests (pure part): retry and re-queue decisions.
 - [x] T014 [US6] `src/service.rs`: receive arena-manager results, free players, fan out to listeners, provide `game_types`. Needs O2 and the stats-visualizer draw decision (O5).
 - [x] T015 [US5] `/orchestrator status` running-match listing and `/queue` details that need match data.
+
+- [x] T018 [US1] G1 of `hunger-games/specs/001-hunger-games/plan.md` (decision O2 there): optional `min_players` and `fill_wait_seconds` per game type, the fill wait in `Queues::form` evaluated on the server tick, start/cancel/countdown notices, `gametype players <name> <max> [min]`, `gametype wait`, `match` with min..max players, `/queue` with `n/max (min m)` and the wait left, the `can_host` setup warning. Tests: timer starts at min, max forms at once, drop below min cancels, late joiner does not reset, exact mode unchanged.
 
 ## Phase 6: Polish
 
