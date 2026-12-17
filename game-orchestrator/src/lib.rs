@@ -1,7 +1,4 @@
 //! Game orchestrator for Steel: game types, kits, queues, signs and tournament control.
-//!
-//! Not yet wired: forming matches from full queues and `/orchestrator match`. They wait for a kit
-//! per player in arena-manager's `PlayerEntry`.
 #![recursion_limit = "256"]
 
 mod access;
@@ -40,12 +37,26 @@ use crate::{
 const SIGN_KEY_SUFFIX: &str = "_sign";
 
 fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
+    hooks.enable_scheduler();
     hooks.on_commands(commands::register)?;
     hooks.on_server_tick(arena::tick);
+    hooks.on_join(EventPriority::Monitor, |event| {
+        if let Err(error) =
+            host::with(|orchestrator| orchestrator.joined_server(event.player().uuid()))
+        {
+            log::error(error);
+        }
+    });
     hooks.on_quit(EventPriority::Monitor, |event| {
         let player = event.player().uuid();
         match host::with(|orchestrator| orchestrator.quit(player)) {
-            Ok(notices) => host::deliver(&event.server(), notices),
+            Ok(notices) => {
+                host::deliver(&event.server(), notices);
+                arena::pump(
+                    &event.server(),
+                    steel_extension_api::scheduler::current_tick(),
+                );
+            }
             Err(error) => log::error(error),
         }
     });
@@ -79,7 +90,8 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         event.set_cancelled(true);
         let server = event.server();
         match result {
-            Ok(text) => {
+            Ok((text, notices)) => {
+                host::deliver(&server, notices);
                 host::tell(&server, player, &format!("&a{text}"));
                 arena::pump(&server, steel_extension_api::scheduler::current_tick());
             }
@@ -87,6 +99,10 @@ fn pre_init(mut hooks: Hooks<'_>) -> Result<(), String> {
         }
     });
     hooks.on_sign_change(EventPriority::Normal, on_sign_change);
+    hooks
+        .add_action::<arena_manager_api::managed::PlayerDeparted>(service::on_player_departed)
+        .register()
+        .match_owned(Ok, |error| Err(error.to_string()))?;
     hooks
         .add_action::<MatchFinished>(on_match_finished)
         .register()
@@ -159,7 +175,9 @@ fn init(context: ExtensionContext<'_>) -> Result<(), String> {
         Config::parse(Some(context.config().as_str())).map_err(|error| error.to_string())?;
     let store = Store::load(PathBuf::from(context.data_directory().as_str()))
         .map_err(|error| error.to_string())?;
+    let interval = config.retry_interval_ticks;
     host::install(Orchestrator::new(store, config))?;
+    arena::install_retry(interval);
     services::register::<DynGames>(
         &context,
         GAMES,

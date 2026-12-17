@@ -108,14 +108,17 @@ pub fn pick_spawns(arena: &Arena, count: usize) -> Vec<Spawn> {
 /// Reserves a free complete arena with at least `player_count` slots, chosen at random.
 ///
 /// A free arena in a reusable `Ready` world cloned from the arena's effective template is
-/// preferred, so one world can hold matches of several game types; a `fresh_world` game type
-/// never reuses a world. Every world counts toward `max_worlds`, whatever its state.
+/// preferred, so one world can hold matches of several game types. A `fresh_world` game type
+/// always clones its template. Exclusive matches rotate through exact-size arenas and always
+/// clone a world. Every world counts toward `max_worlds`, whatever its state.
 pub fn allocate<W: BorrowMut<WorldView>>(
     store: &ArenaStore,
     worlds: &mut [W],
     max_worlds: usize,
     game_type: &str,
     player_count: usize,
+    exclusive: bool,
+    previous: Option<&str>,
 ) -> Result<Allocation, Rejection> {
     let entry = store
         .game_type(game_type)
@@ -123,7 +126,14 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     let fitting: Vec<&Arena> = entry
         .arenas
         .iter()
-        .filter(|arena| arena.is_complete() && arena.slot_count() >= player_count)
+        .filter(|arena| {
+            arena.is_complete()
+                && if exclusive {
+                    arena.slot_count() == player_count
+                } else {
+                    arena.slot_count() >= player_count
+                }
+        })
         .collect();
     if fitting.is_empty() {
         return Err(Rejection::NoArena {
@@ -138,12 +148,15 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     if candidates.is_empty() {
         return Err(Rejection::NoTemplate(game_type.to_owned()));
     }
-    shuffle(&mut candidates);
+    if !exclusive {
+        shuffle(&mut candidates);
+    }
+    let reusable = !exclusive && !entry.fresh_world;
 
     let reusable_worlds = worlds
         .iter_mut()
         .map(BorrowMut::borrow_mut)
-        .filter(|world| !entry.fresh_world && world.reusable)
+        .filter(|world| reusable && world.reusable)
         .filter(|world| world.readiness == WorldReadiness::Ready);
     for world in reusable_worlds {
         let Some(&(arena, _)) = candidates.iter().find(|(arena, template)| {
@@ -162,11 +175,22 @@ pub fn allocate<W: BorrowMut<WorldView>>(
     }
 
     if worlds.len() < max_worlds {
-        let (arena, template) = candidates[0];
+        let next = if exclusive {
+            previous
+                .and_then(|name| {
+                    candidates
+                        .iter()
+                        .position(|&(candidate, _)| candidate == name)
+                })
+                .map_or(0, |last| (last + 1) % candidates.len())
+        } else {
+            0
+        };
+        let (arena, template) = candidates[next];
         return Ok(Allocation::NewWorld {
             arena: arena.to_owned(),
             template: template.to_owned(),
-            reusable: !entry.fresh_world,
+            reusable,
         });
     }
     Err(Rejection::NoCapacity)
@@ -256,10 +280,30 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_games_rotate_through_all_compatible_arenas() {
+        let store = store(vec![arena("a", 2), arena("large", 4), arena("b", 2)]);
+        for (previous, next) in [
+            (None, "a"),
+            (Some("a"), "b"),
+            (Some("b"), "a"),
+            (Some("deleted"), "a"),
+        ] {
+            assert_eq!(
+                allocate(&store, &mut no_worlds(), 1, GAME, 2, true, previous),
+                Ok(Allocation::NewWorld {
+                    arena: next.to_owned(),
+                    template: TEMPLATE.to_owned(),
+                    reusable: false,
+                })
+            );
+        }
+    }
+
+    #[test]
     fn free_arena_in_ready_world_is_reused_and_reserved() {
         let store = store(vec![arena("a", 2), arena("b", 2)]);
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &["a"])];
-        let result = allocate(&store, &mut worlds, 1, GAME, 2);
+        let result = allocate(&store, &mut worlds, 1, GAME, 2, false, None);
         assert_eq!(result, Ok(existing("w1", "b")));
         assert!(worlds[0].busy.contains(&(GAME.to_owned(), "b".to_owned())));
     }
@@ -268,7 +312,7 @@ mod tests {
     fn cap_counts_worlds_in_every_state() {
         let store = store(vec![arena("a", 2)]);
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 2),
+            allocate(&store, &mut no_worlds(), 1, GAME, 2, false, None),
             Ok(new_world("a"))
         );
         for readiness in [
@@ -278,7 +322,7 @@ mod tests {
         ] {
             let mut worlds = [world("w1", TEMPLATE, readiness, &[])];
             assert_eq!(
-                allocate(&store, &mut worlds, 1, GAME, 2),
+                allocate(&store, &mut worlds, 1, GAME, 2, false, None),
                 Err(Rejection::NoCapacity)
             );
         }
@@ -289,16 +333,16 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(existing("w1", "a"))
         );
         // Below the cap the second request gets a new world; at the cap it is rejected.
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(new_world("a"))
         );
         assert_eq!(
-            allocate(&store, &mut worlds, 1, GAME, 2),
+            allocate(&store, &mut worlds, 1, GAME, 2, false, None),
             Err(Rejection::NoCapacity)
         );
     }
@@ -309,12 +353,12 @@ mod tests {
         gap.spawns.remove(1);
         let store = store(vec![arena("one", 1), gap, arena("ok", 2)]);
         assert_eq!(
-            allocate(&store, &mut no_worlds(), 1, GAME, 2),
+            allocate(&store, &mut no_worlds(), 1, GAME, 2, false, None),
             Ok(new_world("ok"))
         );
         let only_incomplete = self::store(vec![arena("one", 1)]);
         assert_eq!(
-            allocate(&only_incomplete, &mut no_worlds(), 1, GAME, 1),
+            allocate(&only_incomplete, &mut no_worlds(), 1, GAME, 1, false, None),
             Err(Rejection::NoArena {
                 game_type: GAME.to_owned(),
                 player_count: 1
@@ -325,7 +369,7 @@ mod tests {
     #[test]
     fn slot_count_must_cover_player_count() {
         let store = store(vec![arena("a", 4)]);
-        let error = allocate(&store, &mut no_worlds(), 1, GAME, 5).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, GAME, 5, false, None).unwrap_err();
         assert_eq!(
             error,
             Rejection::NoArena {
@@ -339,7 +383,7 @@ mod tests {
         );
         for players in [2, 4] {
             assert_eq!(
-                allocate(&store, &mut no_worlds(), 1, GAME, players),
+                allocate(&store, &mut no_worlds(), 1, GAME, players, false, None),
                 Ok(new_world("a"))
             );
         }
@@ -352,7 +396,7 @@ mod tests {
         let store = store(vec![own]);
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(Allocation::NewWorld {
                 arena: "own".to_owned(),
                 template: "own_map".to_owned(),
@@ -361,7 +405,7 @@ mod tests {
         );
         let mut worlds = [world("w1", "own_map", WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 1, GAME, 2),
+            allocate(&store, &mut worlds, 1, GAME, 2, false, None),
             Ok(existing("w1", "own"))
         );
     }
@@ -370,7 +414,7 @@ mod tests {
     fn fitting_arenas_without_a_template_are_rejected_with_a_cause() {
         let mut store = store(vec![arena("a", 2)]);
         store.game_types[0].template = None;
-        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, GAME, 2, false, None).unwrap_err();
         assert_eq!(
             error.to_string(),
             "game type duel has no template; run /arena template"
@@ -381,7 +425,7 @@ mod tests {
     fn the_arena_is_picked_at_random() {
         let store = store(vec![arena("a", 2), arena("b", 2)]);
         let picked: Vec<_> = (0..64)
-            .map(|_| allocate(&store, &mut no_worlds(), 1, GAME, 2))
+            .map(|_| allocate(&store, &mut no_worlds(), 1, GAME, 2, false, None))
             .collect();
         assert!(picked.contains(&Ok(new_world("a"))) && picked.contains(&Ok(new_world("b"))));
     }
@@ -391,13 +435,14 @@ mod tests {
         let mut store = store(vec![arena("a", 2), arena("b", 2)]);
         store.game_types[0].fresh_world = true;
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &["a"])];
-        let Ok(Allocation::NewWorld { reusable, .. }) = allocate(&store, &mut worlds, 2, GAME, 2)
+        let Ok(Allocation::NewWorld { reusable, .. }) =
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None)
         else {
             panic!("expected a new world");
         };
         assert!(!reusable);
         assert_eq!(
-            allocate(&store, &mut worlds, 1, GAME, 2),
+            allocate(&store, &mut worlds, 1, GAME, 2, false, None),
             Err(Rejection::NoCapacity)
         );
     }
@@ -408,7 +453,7 @@ mod tests {
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &[])];
         worlds[0].reusable = false;
         assert_eq!(
-            allocate(&store, &mut worlds, 1, GAME, 2),
+            allocate(&store, &mut worlds, 1, GAME, 2, false, None),
             Err(Rejection::NoCapacity)
         );
     }
@@ -431,7 +476,7 @@ mod tests {
     #[test]
     fn unknown_game_type_is_rejected() {
         let store = store(vec![arena("a", 2)]);
-        let error = allocate(&store, &mut no_worlds(), 1, "ctf", 2).unwrap_err();
+        let error = allocate(&store, &mut no_worlds(), 1, "ctf", 2, false, None).unwrap_err();
         assert_eq!(error, Rejection::UnknownGameType("ctf".to_owned()));
         assert_eq!(error.to_string(), "unknown game type ctf");
     }
@@ -441,7 +486,7 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", "other", WorldReadiness::Ready, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(new_world("a"))
         );
         assert!(worlds[0].busy.is_empty());
@@ -454,12 +499,12 @@ mod tests {
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Ready, &["a"])];
         // Same arena name in another game type is a different arena.
         assert_eq!(
-            allocate(&store, &mut worlds, 2, "ffa", 2),
+            allocate(&store, &mut worlds, 2, "ffa", 2, false, None),
             Ok(existing("w1", "a"))
         );
         // Every duel arena is taken, so duel needs a new world while ffa already holds its own.
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(new_world("a"))
         );
     }
@@ -469,7 +514,7 @@ mod tests {
         let store = store(vec![arena("a", 2)]);
         let mut worlds = [world("w1", TEMPLATE, WorldReadiness::Creating, &[])];
         assert_eq!(
-            allocate(&store, &mut worlds, 2, GAME, 2),
+            allocate(&store, &mut worlds, 2, GAME, 2, false, None),
             Ok(new_world("a"))
         );
     }

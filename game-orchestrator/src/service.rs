@@ -27,6 +27,12 @@ impl Games for OrchestratorGames {
     }
 }
 
+pub(crate) extern "C" fn on_player_departed(event: &arena_manager_api::managed::PlayerDeparted) {
+    if let Err(error) = host::with(|orchestrator| orchestrator.depart(event.id, event.player)) {
+        log::error(error);
+    }
+}
+
 /// Frees the players and re-emits the result for consumers such as stats-visualizer. The state
 /// lock is released before the action is dispatched, as the listeners run synchronously.
 pub(crate) extern "C" fn on_match_finished(finished: &MatchFinished) {

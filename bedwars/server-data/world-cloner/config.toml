@@ -1,0 +1,4 @@
+[[templates]]
+name = "shorten"
+path = "templates/shorten"
+default_game_mode = "survival"

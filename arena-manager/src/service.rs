@@ -45,11 +45,12 @@ impl Matches for MatchService {
             let players = request
                 .players
                 .iter()
-                .map(|entry| (entry.uuid, entry.kit.clone()))
+                .map(|entry| (entry.uuid, Some(entry.kit.clone())))
                 .collect();
             let request = Request {
                 game_type: request.game_type.as_str(),
                 players,
+                managed: false,
             };
             let mut runtime = manager.runtime();
             let store = manager.store();

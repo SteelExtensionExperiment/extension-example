@@ -13,12 +13,13 @@ const KEY_RETRY_INTERVAL_TICKS: &str = "retry_interval_ticks";
 const KEY_MAX_SESSION_HOURS: &str = "max_session_hours";
 const MINIMUM: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     /// Ticks between retries of a request rejected for capacity.
     pub retry_interval_ticks: u32,
     /// Upper bound for `/orchestrator open <hours>`.
     pub max_session_hours: u32,
+    pub managed_game_types: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ impl fmt::Display for ConfigError {
 struct Raw {
     retry_interval_ticks: Option<i64>,
     max_session_hours: Option<i64>,
+    #[serde(default)]
+    managed_game_types: Vec<String>,
 }
 
 fn at_least_minimum(
@@ -69,12 +72,14 @@ impl Config {
             None => Raw {
                 retry_interval_ticks: None,
                 max_session_hours: None,
+                managed_game_types: Vec::new(),
             },
             Some(text) => {
                 toml::from_str(text).map_err(|error| ConfigError::Parse(error.to_string()))?
             }
         };
         Ok(Self {
+            managed_game_types: raw.managed_game_types,
             retry_interval_ticks: at_least_minimum(
                 KEY_RETRY_INTERVAL_TICKS,
                 raw.retry_interval_ticks,
@@ -96,6 +101,7 @@ mod tests {
     const DEFAULTS: Config = Config {
         retry_interval_ticks: DEFAULT_RETRY_INTERVAL_TICKS,
         max_session_hours: DEFAULT_MAX_SESSION_HOURS,
+        managed_game_types: Vec::new(),
     };
 
     #[test]
@@ -112,6 +118,7 @@ mod tests {
             config,
             Config {
                 retry_interval_ticks: 5,
+                managed_game_types: Vec::new(),
                 max_session_hours: 2
             }
         );
