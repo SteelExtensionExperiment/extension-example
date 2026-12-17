@@ -1,0 +1,19 @@
+[[game_types]]
+name = "bedwars-solo"
+players = 2
+enabled = true
+
+[[game_types]]
+name = "bedwars-doubles"
+players = 4
+enabled = true
+
+[[game_types]]
+name = "bedwars-triples"
+players = 6
+enabled = true
+
+[[game_types]]
+name = "bedwars-squads"
+players = 8
+enabled = true

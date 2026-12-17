@@ -1,0 +1,18 @@
+save_path = "saves"
+seed = "1"
+
+[storage]
+type = "steel:disk"
+
+[player_storage]
+type = "steel:disk"
+
+[domains.minecraft]
+default = true
+
+[[domains.minecraft.worlds]]
+name = "lobby"
+generator = "steel:empty"
+config = { dimension_type = "minecraft:overworld" }
+default = true
+default_gamemode = "adventure"

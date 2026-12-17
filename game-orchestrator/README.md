@@ -14,8 +14,9 @@ The crate sits two levels below a Steel checkout so `../../steel-extension-api` 
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `retry_interval_ticks` | 40 | Ticks between retries of a request rejected for capacity. |
+| `retry_interval_ticks` | 40 | Ticks between retries while arenas are full or a player is completing a transfer. |
 | `max_session_hours` | 24 | Upper bound for `/orchestrator open <hours>`. |
+| `managed_game_types` | `[]` | Game types whose extension supplies equipment, rules and results. These queues accept players without a selected kit. |
 
 Per game type in `gametypes.toml`: `players` is the maximum, optional `min_players` (absent: exact count) and `fill_wait_seconds` (default 20, used only when the minimum is below the maximum). A queue that reaches the minimum waits that long for more players, counting the last 5 seconds down as a title; reaching the maximum starts at once, falling below the minimum cancels the wait.
 
@@ -37,4 +38,4 @@ Write `[Queue]` and the game type, or `[Kit]`, the game type and the kit, on the
 
 - Match formation, fill waits, retries and results run on the tick thread and never block.
 - Consumers read results through the action `game-orchestrator:match_result/v1`, emitted once per finished match after the orchestrator released its lock. The service `game-orchestrator:games/v1` lists game types.
-- A request rejected with the text `no capacity` is retried every `retry_interval_ticks`; any other rejection re-queues the players at the front and tells them.
+- The orchestrator holds a group while all arenas are occupied or one of its players is still transferring, and retries every `retry_interval_ticks`. Other rejections return the group to the front of the queue and notify its players.

@@ -91,15 +91,18 @@ fn queue_tree() -> CommandBuilder {
     let join = literal("join").then(game_type_arg().executes(|ctx| {
         let player = player_uuid(ctx)?;
         let game_type = ctx.string(ARG_GAME_TYPE)?;
-        let text = host::with(|orchestrator| orchestrator.join(player, &game_type))?
+        let (text, notices) = host::with(|orchestrator| orchestrator.join(player, &game_type))?
             .map_err(|refusal| refusal.to_string())?;
+        deliver(&ctx.server(), notices);
         ctx.send_legacy(&format!("&a{text}"));
         arena::pump(&ctx.server(), scheduler::current_tick());
         Ok(1)
     }));
     let leave = literal("leave").executes(|ctx| {
         let player = player_uuid(ctx)?;
-        let left = host::with(|orchestrator| orchestrator.leave(player))?;
+        let (left, notices) = host::with(|orchestrator| orchestrator.leave(player))?;
+        deliver(&ctx.server(), notices);
+        arena::pump(&ctx.server(), scheduler::current_tick());
         ctx.send_legacy(&left.map_or_else(
             || "&e".to_owned() + "you are not queued",
             |name| format!("&aleft the queue for {name}"),
@@ -288,13 +291,16 @@ fn run_open(hours: Option<u32>) -> impl Fn(&Invocation<'_, '_>) -> Result<i32, S
         let (text, closes_at) = host::with(|orchestrator| orchestrator.open(now, hours))??;
         ctx.send_legacy(&format!("&a{text}"));
         if let Some(closes_at) = closes_at {
-            scheduler::run_later(closes_at.saturating_sub(now), move |server| {
-                let Ok(Some(notices)) = host::with(|orchestrator| orchestrator.expire(closes_at))
-                else {
-                    return;
-                };
-                deliver(server, notices);
-            });
+            scheduler::run_later(
+                closes_at.saturating_sub(now),
+                move |server| match host::with(|orchestrator| orchestrator.expire(closes_at))
+                    .and_then(|result| result)
+                {
+                    Ok(Some(notices)) => deliver(server, notices),
+                    Ok(None) => {}
+                    Err(error) => steel_extension_api::log::error(error),
+                },
+            );
         }
         Ok(1)
     }

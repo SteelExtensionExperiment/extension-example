@@ -49,6 +49,8 @@ pub trait Host {
     fn operation_status(&self, operation: Self::Operation) -> Result<OperationStatus, String>;
 
     fn player_by_uuid(&self, uuid: Uuid) -> Option<Self::Player>;
+    fn uuid(player: Self::Player) -> Uuid;
+    fn is_dead(&self, player: Self::Player) -> Result<bool, String>;
     fn player_name(&self, player: Self::Player) -> Result<String, String>;
     fn is_connected(&self, player: Self::Player) -> bool;
     /// Finished relocation and client loading.
@@ -148,6 +150,12 @@ impl Host for LiveHost<'_, '_> {
         })
     }
 
+    fn uuid(player: PlayerId) -> Uuid {
+        player.uuid()
+    }
+    fn is_dead(&self, player: PlayerId) -> Result<bool, String> {
+        api!(self.server.health(player)).map(|health| health <= 0.0)
+    }
     fn player_by_uuid(&self, uuid: Uuid) -> Option<PlayerId> {
         self.server.player_by_uuid(uuid).into()
     }
@@ -249,6 +257,7 @@ pub mod fake {
         pub templates: Vec<TemplateInfo>,
         pub online: HashSet<Player>,
         pub ready: HashSet<Player>,
+        pub dead: HashSet<Player>,
         pub worlds: HashMap<Player, String>,
         pub names: HashMap<Player, String>,
     }
@@ -374,6 +383,14 @@ pub mod fake {
             Ok(status)
         }
 
+        fn uuid(player: Player) -> Uuid {
+            let mut uuid = Uuid::default();
+            uuid.bytes[0] = player;
+            uuid
+        }
+        fn is_dead(&self, player: Player) -> Result<bool, String> {
+            Ok(self.state.borrow().dead.contains(&player))
+        }
         fn player_by_uuid(&self, uuid: Uuid) -> Option<Player> {
             let player = uuid.bytes[0];
             self.state
