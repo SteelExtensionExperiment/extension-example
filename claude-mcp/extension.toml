@@ -1,0 +1,11 @@
+[package]
+name = "claude-mcp"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libclaude_mcp.so"
+linux-aarch64 = "libclaude_mcp.so"
+macos-x86_64 = "libclaude_mcp.dylib"
+macos-aarch64 = "libclaude_mcp.dylib"
+windows-x86_64 = "claude_mcp.dll"
+windows-aarch64 = "claude_mcp.dll"

@@ -1,0 +1,31 @@
+[package]
+name = "claude-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Keep extension and host builds separate, including Cargo feature resolution.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+steel-extension-api = { path = "../../steel-extension-api" }
+anthropic = { version = "0.2", features = ["schemars"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# `Server<'_>` is a pointer-sized borrowed handle; helpers take it by reference.
+trivially_copy_pass_by_ref = "allow"
+# Entrypoint and callback signatures are fixed by `export_extension!` and the closure helpers.
+needless_pass_by_value = "allow"
