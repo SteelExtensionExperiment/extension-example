@@ -1,0 +1,11 @@
+[package]
+name = "steel-soup"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libsteel_soup.so"
+linux-aarch64 = "libsteel_soup.so"
+macos-x86_64 = "libsteel_soup.dylib"
+macos-aarch64 = "libsteel_soup.dylib"
+windows-x86_64 = "steel_soup.dll"
+windows-aarch64 = "steel_soup.dll"

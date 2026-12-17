@@ -13,6 +13,7 @@ player transfers and temporary domain retirement.
 | --- | --- | --- |
 | Wool shearing | Replace wool interaction while delegating other block behavior. | [Build and use](wool-shearing/README.md) |
 | Food Rules | Toggle player food exhaustion per world with a game rule. | [Build and use](food-rules/README.md) |
+| Steel Soup | Instant mushroom stew healing and feeding on right-click with configurable values. | [Build and use](steel-soup/README.md) |
 | Lucky block | Register a yellow question-mark item and full block for vanilla clients; survival breaking opens random item rewards or block traps. | [Build and use](lucky-block/README.md) |
 | Creatures | Throw textured balls, capture native mobs, deploy nonlethal battles, and publish a party scoreboard. | [Build and use](creatures/README.md) |
 | Magic | Cast nine wand spells with shared mana data, temporary terrain, protection and a colored scoreboard mana meter. | [Build and use](magic/README.md) |
