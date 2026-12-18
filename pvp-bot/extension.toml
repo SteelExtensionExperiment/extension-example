@@ -1,0 +1,11 @@
+[package]
+name = "pvp-bot"
+version = "0.1.0"
+
+[targets]
+linux-x86_64 = "libpvp_bot.so"
+linux-aarch64 = "libpvp_bot.so"
+macos-x86_64 = "libpvp_bot.dylib"
+macos-aarch64 = "libpvp_bot.dylib"
+windows-x86_64 = "pvp_bot.dll"
+windows-aarch64 = "pvp_bot.dll"
